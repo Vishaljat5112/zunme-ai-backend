@@ -2,52 +2,93 @@ import { getPool } from '../db/pool.js';
 
 export class ReportsController {
   /**
-   * GET /api/admin/reports/overview
+   * GET /api/admin/reports/overview?range=7d|30d|90d|all
    * Returns empirical data-driven analytics and telemetry breakdowns.
    */
   static async getOverview(req, res) {
     try {
       const pool = getPool();
+      const range = String(req.query?.range || '30d').toLowerCase();
+      const daysMap = { '7d': 7, '30d': 30, '90d': 90 };
+      const days = daysMap[range] || null;
+      const dateClause = days ? ' WHERE created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)' : '';
+      const dateParams = days ? [days] : [];
 
-      // Feature allocation counts from real DB rows
-      const [msgRows] = await pool.query('SELECT COUNT(*) as cnt FROM messages');
-      const [searchRows] = await pool.query('SELECT COUNT(*) as cnt FROM search_history');
-      const [libRows] = await pool.query('SELECT COUNT(*) as cnt FROM library_items');
-      const [whRows] = await pool.query('SELECT COUNT(*) as cnt FROM warehouse_templates');
-      const [subRows] = await pool.query('SELECT COUNT(*) as cnt FROM creator_submissions');
+      // Feature allocation & volume counts from real DB rows
+      const [msgRows] = await pool.query(
+        `SELECT COUNT(*) as cnt, COALESCE(SUM(COALESCE(tokens_used, 0)), 0) as totalTokens FROM messages${dateClause}`,
+        dateParams
+      );
+      const [searchRows] = await pool.query(
+        `SELECT COUNT(*) as cnt FROM search_history${dateClause}`,
+        dateParams
+      );
+      const [libRows] = await pool.query(
+        `SELECT COUNT(*) as cnt, COALESCE(SUM(LENGTH(COALESCE(content, ''))), 0) as totalBytes FROM library_items${dateClause}`,
+        dateParams
+      );
+      const [whRows] = await pool.query(
+        `SELECT COUNT(*) as cnt FROM warehouse_templates${dateClause}`,
+        dateParams
+      );
+      const [subRows] = await pool.query(
+        `SELECT COUNT(*) as cnt FROM creator_submissions${dateClause ? ' WHERE submitted_at >= DATE_SUB(NOW(), INTERVAL ? DAY)' : ''}`,
+        dateParams
+      );
 
-      const msgCount = msgRows[0]?.cnt || 0;
-      const searchCount = searchRows[0]?.cnt || 0;
-      const libCount = libRows[0]?.cnt || 0;
-      const whCount = whRows[0]?.cnt || 0;
+      let attachmentBytes = 0;
+      try {
+        const [attRows] = await pool.query(
+          `SELECT COALESCE(SUM(COALESCE(file_size, 0)), 0) as totalBytes FROM attachments${dateClause}`,
+          dateParams
+        );
+        attachmentBytes = Number(attRows[0]?.totalBytes || 0);
+      } catch {}
 
-      const totalOps = Math.max(msgCount + searchCount + libCount + whCount, 1);
+      let dbLatencyMs = 0;
+      try {
+        const t0 = performance.now();
+        await pool.query('SELECT 1');
+        dbLatencyMs = Math.max(1, Math.round(performance.now() - t0));
+      } catch {}
+
+      const msgCount = Number(msgRows[0]?.cnt || 0);
+      const totalTokens = Number(msgRows[0]?.totalTokens || 0);
+      const searchCount = Number(searchRows[0]?.cnt || 0);
+      const libCount = Number(libRows[0]?.cnt || 0);
+      const libBytes = Number(libRows[0]?.totalBytes || 0);
+      const whCount = Number(whRows[0]?.cnt || 0);
+      const subCount = Number(subRows[0]?.cnt || 0);
+      const totalStorageBytes = libBytes + attachmentBytes;
+
+      const totalOps = msgCount + searchCount + libCount + whCount;
+      const pct = (n) => (totalOps > 0 ? Math.round((n / totalOps) * 100) : 0);
 
       const telemetryFeatures = [
         {
           label: 'AI Conversational Assistant',
-          percent: Math.round((msgCount / totalOps) * 100) || 45,
+          percent: pct(msgCount),
           count: `${msgCount} active records`,
           color: '#7C3AED',
           category: 'Chat'
         },
         {
           label: 'Live Web Search with Verified Citations',
-          percent: Math.round((searchCount / totalOps) * 100) || 28,
+          percent: pct(searchCount),
           count: `${searchCount} indexed queries`,
           color: '#38BDF8',
           category: 'Search'
         },
         {
           label: 'AI Warehouse Blueprints & Templates',
-          percent: Math.round((whCount / totalOps) * 100) || 18,
+          percent: pct(whCount),
           count: `${whCount} catalog assets`,
           color: '#10B981',
           category: 'Warehouse'
         },
         {
           label: 'Personal Library & Saved Vault',
-          percent: Math.round((libCount / totalOps) * 100) || 9,
+          percent: pct(libCount),
           count: `${libCount} curated items`,
           color: '#F59E0B',
           category: 'Library'
@@ -56,15 +97,18 @@ export class ReportsController {
 
       return res.status(200).json({
         success: true,
+        range: days ? range : 'all',
         features: telemetryFeatures,
         telemetry: {
           totalMessages: msgCount,
+          totalTokens,
           totalSearches: searchCount,
           totalLibraryItems: libCount,
           totalWarehouseTemplates: whCount,
-          totalCreatorSubmissions: subRows[0]?.cnt || 0,
-          p95ResponseLatency: '185ms',
-          uptime: '99.98%'
+          totalCreatorSubmissions: subCount,
+          totalStorageBytes,
+          dbLatencyMs,
+          uptimeSeconds: Math.floor(process.uptime())
         }
       });
     } catch (err) {

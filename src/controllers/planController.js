@@ -9,7 +9,17 @@ export class PlanController {
   static async listPlans(req, res) {
     try {
       const pool = getPool();
-      const [rows] = await pool.query('SELECT * FROM pricing_plans ORDER BY active_subscribers DESC');
+      const [rows] = await pool.query(`
+        SELECT p.*, COALESCE(s.cnt, 0) AS real_active_subscribers
+        FROM pricing_plans p
+        LEFT JOIN (
+          SELECT plan_id, COUNT(*) AS cnt
+          FROM user_subscriptions
+          WHERE status = 'ACTIVE'
+          GROUP BY plan_id
+        ) s ON s.plan_id = p.id
+        ORDER BY real_active_subscribers DESC, p.created_at ASC
+      `);
 
       const plans = rows.map((r) => {
         let features = [];
@@ -23,7 +33,7 @@ export class PlanController {
           features,
           badge: r.badge,
           isCurrent: Boolean(r.is_current),
-          activeSubscribers: r.active_subscribers || 0
+          activeSubscribers: Number(r.real_active_subscribers || 0)
         };
       });
 

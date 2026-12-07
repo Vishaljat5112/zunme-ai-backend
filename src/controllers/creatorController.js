@@ -219,7 +219,32 @@ export class CreatorController {
     try {
       const pool = getPool();
       const [rows] = await pool.query('SELECT * FROM creator_submissions ORDER BY submitted_at DESC');
-      return res.status(200).json({ success: true, submissions: rows });
+
+      const creatorMap = new Map();
+      const creatorIds = [...new Set((rows || []).map((r) => r.creator_id).filter(Boolean))];
+      if (creatorIds.length > 0) {
+        try {
+          const placeholders = creatorIds.map(() => '?').join(',');
+          const [userRows] = await pool.query(
+            `SELECT id, name, email FROM users WHERE id IN (${placeholders})`,
+            creatorIds
+          );
+          for (const u of userRows || []) {
+            creatorMap.set(String(u.id), { name: u.name, email: u.email });
+          }
+        } catch {}
+      }
+
+      const submissions = (rows || []).map((r) => {
+        const creator = creatorMap.get(String(r.creator_id));
+        return {
+          ...r,
+          creator_name: creator?.name || null,
+          creator_email: creator?.email || null
+        };
+      });
+
+      return res.status(200).json({ success: true, submissions });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
     }
@@ -229,17 +254,52 @@ export class CreatorController {
     try {
       const pool = getPool();
       const { id } = req.params;
-      const { status, feedback } = req.body;
+      const { status, feedback } = req.body || {};
+
+      const [existing] = await pool.query('SELECT id, status, feedback FROM creator_submissions WHERE id = ?', [id]);
+      if (existing.length === 0) {
+        return res.status(404).json({ success: false, error: 'Submission not found.' });
+      }
+
+      const rawStatus = status !== undefined ? String(status).trim().toUpperCase() : undefined;
+      const normalizedStatus = rawStatus === 'REJECTED' ? 'CHANGES_REQUESTED' : rawStatus;
+      const validStatuses = ['APPROVED', 'CHANGES_REQUESTED', 'IN_REVIEW'];
+      if (normalizedStatus !== undefined && !validStatuses.includes(normalizedStatus)) {
+        return res.status(400).json({ success: false, error: 'Invalid submission status.' });
+      }
+
+      const nextStatus = normalizedStatus || existing[0].status;
+      const nextFeedback = feedback !== undefined ? String(feedback).trim() : null;
 
       await pool.query(
         `UPDATE creator_submissions
          SET status = COALESCE(?, status),
              feedback = COALESCE(?, feedback)
          WHERE id = ?`,
-        [status, feedback, id]
+        [nextStatus, nextFeedback, id]
       );
 
-      return res.status(200).json({ success: true, id, status });
+      try {
+        const logId = `log_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+        await pool.query(
+          `INSERT INTO software_integration_audit_logs
+           (id, software_id, tenant_id, user_id, event_type, details, ip_address)
+           VALUES (?, 'creator-management', 'default', ?, 'CREATOR_SUBMISSION_REVIEWED', ?, ?)`,
+          [
+            logId,
+            req.user?.email || 'admin@zunme.ai',
+            JSON.stringify({ submissionId: id, status: nextStatus, feedback: nextFeedback }),
+            req.ip || '127.0.0.1'
+          ]
+        );
+      } catch {}
+
+      return res.status(200).json({
+        success: true,
+        id,
+        status: nextStatus,
+        feedback: nextFeedback !== null ? nextFeedback : existing[0].feedback
+      });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
     }

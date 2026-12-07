@@ -124,9 +124,12 @@ export class WarehouseController {
     try {
       const pool = getPool();
       const { id } = req.params;
-      const { title, description, category, moderationStatus, isSaved, likes, downloads } = req.body;
+      const { title, description, category, moderationStatus, licensing, isSaved, likes, downloads } = req.body || {};
 
-      const [existing] = await pool.query('SELECT id, creator_id FROM warehouse_templates WHERE id = ?', [id]);
+      const [existing] = await pool.query(
+        'SELECT id, creator_id, moderation_status, licensing FROM warehouse_templates WHERE id = ?',
+        [id]
+      );
       if (existing.length === 0) {
         return res.status(404).json({ success: false, error: 'Template not found.' });
       }
@@ -136,7 +139,28 @@ export class WarehouseController {
         return res.status(403).json({ success: false, error: 'Unauthorized: You do not own this template.' });
       }
 
-      const safeModerationStatus = isAdmin ? moderationStatus : null;
+      const validModerationStatuses = ['APPROVED', 'FLAGGED', 'PENDING'];
+      let safeModerationStatus = null;
+      if (moderationStatus !== undefined) {
+        if (!isAdmin) {
+          return res.status(403).json({ success: false, error: 'Only administrators may update moderation status.' });
+        }
+        const normalizedMod = String(moderationStatus).trim().toUpperCase();
+        if (!validModerationStatuses.includes(normalizedMod)) {
+          return res.status(400).json({ success: false, error: 'Invalid moderationStatus value.' });
+        }
+        safeModerationStatus = normalizedMod;
+      }
+
+      const validLicenseTiers = ['Commercial Pro', 'Standard Community', 'Open Source'];
+      let safeLicensing = null;
+      if (licensing !== undefined) {
+        const trimmedLic = String(licensing).trim();
+        if (!validLicenseTiers.includes(trimmedLic)) {
+          return res.status(400).json({ success: false, error: 'Invalid licensing tier.' });
+        }
+        safeLicensing = trimmedLic;
+      }
 
       await pool.query(
         `UPDATE warehouse_templates
@@ -144,14 +168,47 @@ export class WarehouseController {
              description = COALESCE(?, description),
              category = COALESCE(?, category),
              moderation_status = COALESCE(?, moderation_status),
+             licensing = COALESCE(?, licensing),
              is_saved = COALESCE(?, is_saved),
              likes = COALESCE(?, likes),
              downloads = COALESCE(?, downloads)
          WHERE id = ?`,
-        [title, description, category, safeModerationStatus, isSaved !== undefined ? (isSaved ? 1 : 0) : null, likes, downloads, id]
+        [
+          title ?? null,
+          description ?? null,
+          category ?? null,
+          safeModerationStatus,
+          safeLicensing,
+          isSaved !== undefined ? (isSaved ? 1 : 0) : null,
+          likes ?? null,
+          downloads ?? null,
+          id
+        ]
       );
 
-      return res.status(200).json({ success: true, id });
+      if (isAdmin && (safeModerationStatus !== null || safeLicensing !== null)) {
+        try {
+          const logId = `log_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+          await pool.query(
+            `INSERT INTO software_integration_audit_logs
+             (id, software_id, tenant_id, user_id, event_type, details, ip_address)
+             VALUES (?, 'ai-warehouse', 'default', ?, 'WAREHOUSE_TEMPLATE_UPDATED', ?, ?)`,
+            [
+              logId,
+              req.user?.email || 'admin@zunme.ai',
+              JSON.stringify({ templateId: id, moderationStatus: safeModerationStatus, licensing: safeLicensing }),
+              req.ip || '127.0.0.1'
+            ]
+          );
+        } catch {}
+      }
+
+      return res.status(200).json({
+        success: true,
+        id,
+        moderationStatus: safeModerationStatus || existing[0].moderation_status,
+        licensing: safeLicensing || existing[0].licensing
+      });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
     }
