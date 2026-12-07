@@ -15,7 +15,7 @@ export class OllamaProvider extends AiProviderInterface {
     this.toolModel = this.config.ollamaToolModel || process.env.OLLAMA_TOOL_MODEL || 'qwen2.5:3b';
 
     // Warm-up ping only if Ollama endpoint is explicitly configured
-    if (this.baseUrl) {
+    if (this.baseUrl && !this.config.skipWarmup) {
       this._warmupDefaultModel();
     }
   }
@@ -163,7 +163,7 @@ export class OllamaProvider extends AiProviderInterface {
     }
   }
 
-  async generateResponse({ model, messages, attachments = [], userMemories = [], webSearch = false, stream = false, onChunk, signal }) {
+  async generateResponse({ model, messages, attachments = [], userMemories = [], webSearch = false, stream = false, onChunk, signal, temperature, maxTokens, rawMode = false }) {
     if (!this.baseUrl) {
       const err = new Error('Ollama AI service is unavailable: OLLAMA_BASE_URL is not configured.');
       err.status = 503;
@@ -187,7 +187,10 @@ export class OllamaProvider extends AiProviderInterface {
           webSearch,
           stream,
           onChunk,
-          signal
+          signal,
+          temperature,
+          maxTokens,
+          rawMode
         });
       },
       { signal }
@@ -380,6 +383,7 @@ export class OllamaProvider extends AiProviderInterface {
               settled = true;
               cleanup();
 
+              let tokensUsed = 0;
               if (buffer && buffer.trim()) {
                 try {
                   const parsed = JSON.parse(buffer.trim());
@@ -388,12 +392,16 @@ export class OllamaProvider extends AiProviderInterface {
                   if (parsed.message?.tool_calls && Array.isArray(parsed.message.tool_calls)) {
                     detectedToolCalls.push(...parsed.message.tool_calls);
                   }
+                  if (typeof parsed.eval_count === 'number') {
+                    tokensUsed = (parsed.prompt_eval_count || 0) + parsed.eval_count;
+                  }
                 } catch {}
               }
 
               resolve({
                 content: fullContent,
-                detectedToolCalls
+                detectedToolCalls,
+                tokensUsed
               });
             }
           });
@@ -426,7 +434,47 @@ export class OllamaProvider extends AiProviderInterface {
     });
   }
 
-  async _executeOllamaInference({ selectedModel, messages, attachments = [], userMemories = [], webSearch = false, stream, onChunk, signal }) {
+  async _executeOllamaInference({ selectedModel, messages, attachments = [], userMemories = [], webSearch = false, stream, onChunk, signal, temperature, maxTokens, rawMode = false }) {
+
+    // Fast path for structured/document AI services (e.g., Word Processor AI)
+    if (rawMode) {
+      const directMessages = messages.map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user',
+        content: m.content || ''
+      }));
+      await this._ensureDedicatedRam(selectedModel);
+      const numCtx = Math.max(parseInt(process.env.OLLAMA_NUM_CTX, 10) || 4096, 4096);
+      const numPredict = (typeof maxTokens === 'number' && Number.isFinite(maxTokens) && maxTokens > 0)
+        ? Math.floor(maxTokens)
+        : (parseInt(process.env.OLLAMA_NUM_PREDICT, 10) || 1024);
+      const numThread = parseInt(process.env.OLLAMA_NUM_THREAD, 10) || 8;
+      const payload = {
+        model: selectedModel,
+        messages: directMessages,
+        stream: Boolean(stream),
+        keep_alive: '24h',
+        options: {
+          num_ctx: numCtx,
+          num_predict: numPredict,
+          num_thread: numThread,
+          temperature: (typeof temperature === 'number' && Number.isFinite(temperature)) ? temperature : 0.4,
+          top_k: 40,
+          top_p: 0.9
+        }
+      };
+      const result = await this._dispatchOllamaHttp({
+        payload,
+        selectedModel,
+        stream: Boolean(stream),
+        onChunk,
+        signal
+      });
+      return {
+        content: result.content,
+        model: selectedModel,
+        tokensUsed: result.tokensUsed || 0
+      };
+    }
 
     // 1. Dynamic Query Classification for Instant Latency
     const lastUserPrompt = messages[messages.length - 1]?.content || '';

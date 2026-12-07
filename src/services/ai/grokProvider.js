@@ -93,7 +93,11 @@ export class GrokProvider extends AiProviderInterface {
     webSearch = false,
     stream = false,
     onChunk,
-    signal
+    signal,
+    temperature,
+    maxTokens,
+    rawMode = false,
+    allowFallback = true
   }) {
     if (!this.apiKey) {
       throw new Error('xAI Grok API key is not configured. Set GROK_API_KEY in backend/.env');
@@ -101,52 +105,53 @@ export class GrokProvider extends AiProviderInterface {
 
     const selectedModel = model && model.startsWith('grok-') ? model : this.defaultModel;
 
-    // 1. Build System Instructions (Clock, Memories, Identity)
-    const now = new Date();
-    const dateFormatted = now.toLocaleDateString('en-US', {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    });
-    const timeFormatted = now.toLocaleTimeString('en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true
-    });
+    const formattedMessages = [];
+    if (!rawMode) {
+      // 1. Build System Instructions (Clock, Memories, Identity)
+      const now = new Date();
+      const dateFormatted = now.toLocaleDateString('en-US', {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric'
+      });
+      const timeFormatted = now.toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+      });
 
-    const systemPromptParts = [
-      `You are Kiaan AI, an intelligent, fast, and helpful AI assistant powered by xAI Grok.`,
-      `[Temporal Anchor - CRITICAL]: The current real-world time is ${timeFormatted} on ${dateFormatted}. The current calendar year is ${now.getFullYear()}. Any events or data up to this point in ${now.getFullYear()} are present/past, not the future.`
-    ];
+      const systemPromptParts = [
+        `You are Kiaan AI, an intelligent, fast, and helpful AI assistant powered by xAI Grok.`,
+        `[Temporal Anchor - CRITICAL]: The current real-world time is ${timeFormatted} on ${dateFormatted}. The current calendar year is ${now.getFullYear()}. Any events or data up to this point in ${now.getFullYear()} are present/past, not the future.`
+      ];
 
-    if (userMemories && userMemories.length > 0) {
-      const memoryPrompt = userMemories
-        .slice(0, 5)
-        .map((m) => `- ${m.key_name}: ${m.value_text}`)
-        .join('\n');
-      systemPromptParts.push(`Relevant user preferences:\n${memoryPrompt}`);
-    }
-
-    // 2. Tavily Web Search Integration
-    const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user') || messages[messages.length - 1];
-    const lastUserPrompt = typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '';
-
-    if (TavilyService.isAvailable() && TavilyService.shouldSearch(lastUserPrompt, webSearch)) {
-      try {
-        const searchResults = await TavilyService.search(lastUserPrompt, { maxResults: 3, signal });
-        if (searchResults && searchResults.results.length > 0) {
-          const searchContext = TavilyService.formatForPrompt(searchResults);
-          systemPromptParts.push(searchContext);
-        }
-      } catch (searchErr) {
-        console.warn('[GrokProvider] Tavily web search skipped:', searchErr.message);
+      if (userMemories && userMemories.length > 0) {
+        const memoryPrompt = userMemories
+          .slice(0, 5)
+          .map((m) => `- ${m.key_name}: ${m.value_text}`)
+          .join('\n');
+        systemPromptParts.push(`Relevant user preferences:\n${memoryPrompt}`);
       }
-    }
 
-    const formattedMessages = [
-      { role: 'system', content: systemPromptParts.join('\n\n') }
-    ];
+      // 2. Tavily Web Search Integration
+      const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user') || messages[messages.length - 1];
+      const lastUserPrompt = typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '';
+
+      if (TavilyService.isAvailable() && TavilyService.shouldSearch(lastUserPrompt, webSearch)) {
+        try {
+          const searchResults = await TavilyService.search(lastUserPrompt, { maxResults: 3, signal });
+          if (searchResults && searchResults.results.length > 0) {
+            const searchContext = TavilyService.formatForPrompt(searchResults);
+            systemPromptParts.push(searchContext);
+          }
+        } catch (searchErr) {
+          console.warn('[GrokProvider] Tavily web search skipped:', searchErr.message);
+        }
+      }
+
+      formattedMessages.push({ role: 'system', content: systemPromptParts.join('\n\n') });
+    }
 
     // 3. Process Conversation History & Multimodal Attachments
     const historySlice = messages.slice(-10);
@@ -192,6 +197,18 @@ export class GrokProvider extends AiProviderInterface {
     }
 
     // 4. Dispatch Request to xAI API
+    const grokPayload = {
+      model: selectedModel,
+      messages: formattedMessages,
+      stream: Boolean(stream)
+    };
+    if (typeof temperature === 'number' && Number.isFinite(temperature)) {
+      grokPayload.temperature = temperature;
+    }
+    if (typeof maxTokens === 'number' && Number.isFinite(maxTokens) && maxTokens > 0) {
+      grokPayload.max_tokens = Math.floor(maxTokens);
+    }
+
     let response;
     try {
       response = await fetch(`${this.baseUrl}/chat/completions`, {
@@ -200,15 +217,11 @@ export class GrokProvider extends AiProviderInterface {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${this.apiKey}`
         },
-        body: JSON.stringify({
-          model: selectedModel,
-          messages: formattedMessages,
-          stream: Boolean(stream)
-        }),
+        body: JSON.stringify(grokPayload),
         signal
       });
     } catch (networkErr) {
-      if (signal?.aborted) throw networkErr;
+      if (signal?.aborted || !allowFallback) throw networkErr;
       console.warn(`[GrokProvider] Network failure contacting xAI (${networkErr.message}). Seamlessly falling back to live Ollama VPS...`);
       const { OllamaProvider } = await import('./ollamaProvider.js');
       const fallbackProvider = new OllamaProvider(this.config || {});
@@ -233,7 +246,7 @@ export class GrokProvider extends AiProviderInterface {
         errDetail = await response.text();
       }
 
-      if (response.status === 401 || response.status === 403 || errDetail.includes('blocked') || (response.status === 400 && errDetail.toLowerCase().includes('api key'))) {
+      if (allowFallback && (response.status === 401 || response.status === 403 || errDetail.includes('blocked') || (response.status === 400 && errDetail.toLowerCase().includes('api key')))) {
         console.warn(`[GrokProvider] Grok returned HTTP ${response.status} (${errDetail}). Seamlessly falling back to live Ollama VPS...`);
         const { OllamaProvider } = await import('./ollamaProvider.js');
         const fallbackProvider = new OllamaProvider(this.config || {});

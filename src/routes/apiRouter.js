@@ -32,6 +32,7 @@ import { ChartsAdminController } from '../controllers/chartsAdminController.js';
 import { CrmController } from '../controllers/crmController.js';
 
 import { AiGenerateController } from '../controllers/aiGenerateController.js';
+import { WordProcessorAiController } from '../controllers/wordProcessorAiController.js';
 import { SeoCrawlerController } from '../controllers/seoCrawlerController.js';
 import { KnowledgeController } from '../ai/knowledge-management/knowledgeController.js';
 import { SoftwareIntegrationController } from '../ai/software-integration/softwareIntegrationController.js';
@@ -141,6 +142,10 @@ apiRouter.post('/ai/image/analyze', requireAuth, upload.single('image'), VisionC
 
 // Universal AI Generation (Guest-allowed for demo studios/charts; module checks enforced inside)
 apiRouter.post('/ai/generate', AiGenerateController.generate);
+
+// AI Lytics for Office — Word Processor AI Gateway (Strictly Authenticated)
+apiRouter.get('/office/ai/status', requireAuth, WordProcessorAiController.getStatus);
+apiRouter.post('/office/ai/assist', requireAuth, WordProcessorAiController.assist);
 
 // SEO Crawler & Real-time Site Audits
 apiRouter.post('/seo/crawl', requireAuth, SeoCrawlerController.crawlUrl);

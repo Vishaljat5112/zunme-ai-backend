@@ -1,11 +1,11 @@
 import { AiProviderInterface } from './aiProviderInterface.js';
 
 export class OpenAiProvider extends AiProviderInterface {
-  constructor(config) {
+  constructor(config = {}) {
     super('openai');
-    this.apiKey = config.openaiApiKey || '';
-    this.baseUrl = (config.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
-    this.defaultModel = 'gpt-4o-mini';
+    this.apiKey = config.openaiApiKey || process.env.OPENAI_API_KEY || '';
+    this.baseUrl = (config.openaiBaseUrl || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    this.defaultModel = config.openaiDefaultModel || process.env.OPENAI_DEFAULT_MODEL || 'gpt-4o-mini';
   }
 
   async checkAvailability() {
@@ -48,7 +48,7 @@ export class OpenAiProvider extends AiProviderInterface {
     }
   }
 
-  async generateResponse({ model, messages, stream = false, onChunk, signal }) {
+  async generateResponse({ model, messages, stream = false, onChunk, signal, temperature, maxTokens }) {
     if (!this.apiKey) {
       throw new Error('OpenAI API key is not configured. Add OPENAI_API_KEY to backend/.env');
     }
@@ -59,23 +59,42 @@ export class OpenAiProvider extends AiProviderInterface {
       content: m.content
     }));
 
+    const requestBody = {
+      model: selectedModel,
+      messages: formattedMessages,
+      stream
+    };
+    if (typeof temperature === 'number' && Number.isFinite(temperature)) {
+      requestBody.temperature = temperature;
+    }
+    if (typeof maxTokens === 'number' && Number.isFinite(maxTokens) && maxTokens > 0) {
+      requestBody.max_tokens = Math.floor(maxTokens);
+    }
+
     const response = await fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${this.apiKey}`
       },
-      body: JSON.stringify({
-        model: selectedModel,
-        messages: formattedMessages,
-        stream
-      }),
+      body: JSON.stringify(requestBody),
       signal
     });
 
     if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(`OpenAI API error ${response.status}: ${errText}`);
+      let errMsg = `OpenAI API error ${response.status}`;
+      try {
+        const errJson = await response.json();
+        if (errJson?.error?.message) {
+          errMsg = `OpenAI API error ${response.status}: ${String(errJson.error.message).slice(0, 240)}`;
+        }
+      } catch {
+        const errText = await response.text().catch(() => '');
+        if (errText) errMsg = `OpenAI API error ${response.status}: ${errText.slice(0, 240)}`;
+      }
+      const err = new Error(errMsg);
+      err.status = response.status;
+      throw err;
     }
 
     if (stream && onChunk) {

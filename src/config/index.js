@@ -50,9 +50,19 @@ export const config = {
     geminiApiKey: process.env.GEMINI_API_KEY || '',
     openaiApiKey: process.env.OPENAI_API_KEY || '',
     openaiBaseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
+    openaiDefaultModel: process.env.OPENAI_DEFAULT_MODEL || 'gpt-4o-mini',
     grokApiKey: process.env.GROK_API_KEY || '',
     grokBaseUrl: process.env.GROK_BASE_URL || 'https://api.x.ai/v1',
     grokDefaultModel: process.env.GROK_DEFAULT_MODEL || 'grok-4.20-0309-non-reasoning'
+  },
+  wordProcessorAi: {
+    enabled: process.env.WP_AI_ENABLED !== 'false',
+    provider: (process.env.WP_AI_PROVIDER || 'openai').trim().toLowerCase(),
+    model: (process.env.WP_AI_MODEL || '').trim(),
+    maxInputChars: parseInt(process.env.WP_AI_MAX_INPUT_CHARS || '40000', 10),
+    maxTokens: parseInt(process.env.WP_AI_MAX_TOKENS || '2048', 10),
+    timeoutMs: parseInt(process.env.WP_AI_TIMEOUT_MS || '45000', 10),
+    rateLimitPerMin: parseInt(process.env.WP_AI_RATE_LIMIT_PER_MIN || '20', 10)
   },
   tavily: {
     apiKey: process.env.TAVILY_API_KEY || '',

@@ -26,6 +26,10 @@ export class AiProviderInterface {
    * @param {boolean} [options.stream] - Whether to stream response chunks
    * @param {Function} [options.onChunk] - Callback for streaming chunks
    * @param {AbortSignal} [options.signal] - Cancellation signal
+   * @param {number} [options.temperature] - Optional sampling temperature
+   * @param {number} [options.maxTokens] - Optional maximum output tokens
+   * @param {boolean} [options.rawMode] - Skip chat persona/tool wrappers and forward messages directly
+   * @param {boolean} [options.allowFallback] - Whether provider may silently fall back to another provider
    * @returns {Promise<{ content: string, model: string, tokensUsed?: number }>}
    */
   async generateResponse(options) {
