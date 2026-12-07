@@ -9,7 +9,10 @@ export class MerchantController {
   static async getProfile(req, res) {
     try {
       const pool = getPool();
-      const userId = req.user?.id || 'usr_creator';
+      const userId = req.user?.id;
+      if (!userId) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
 
       let [rows] = await pool.query('SELECT * FROM merchant_profiles WHERE user_id = ?', [userId]);
 
@@ -26,17 +29,17 @@ export class MerchantController {
 
       const p = rows[0];
 
-      // Aggregate transactions for revenue
-      let revenue = 0;
-      let balance = 0;
-      try {
-        const [txRows] = await pool.query(
-          'SELECT SUM(amount) as gross, SUM(net_amount) as bal FROM merchant_transactions WHERE merchant_id = ?',
-          [p.id]
-        );
-        revenue = Number(txRows[0]?.gross || 0);
-        balance = Number(txRows[0]?.bal || 0);
-      } catch {}
+      // Aggregate transactions for gross revenue (amount) and net payout balance (net_payout)
+      const [txRows] = await pool.query(
+        `SELECT
+           COALESCE(SUM(amount), 0) AS gross,
+           COALESCE(SUM(net_payout), 0) AS bal
+         FROM merchant_transactions
+         WHERE merchant_id = ?`,
+        [p.id]
+      );
+      const revenue = Number(txRows[0]?.gross ?? 0);
+      const balance = Number(txRows[0]?.bal ?? 0);
 
       return res.status(200).json({
         success: true,
@@ -52,8 +55,8 @@ export class MerchantController {
         }
       });
     } catch (err) {
-      console.error('[MerchantController] getProfile error:', err.message);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('[MerchantController] getProfile error:', err.code || 'DB_ERROR', err.message);
+      return res.status(500).json({ success: false, error: 'Failed to retrieve merchant profile and balance.' });
     }
   }
 
@@ -63,17 +66,21 @@ export class MerchantController {
   static async updateProfile(req, res) {
     try {
       const pool = getPool();
-      const userId = req.user?.id || 'usr_creator';
-      const { storeName, payoutAccount } = req.body;
+      const userId = req.user?.id;
+      if (!userId) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
+      const { storeName, payoutAccount } = req.body || {};
 
       await pool.query(
         'UPDATE merchant_profiles SET store_name = COALESCE(?, store_name), payout_account = COALESCE(?, payout_account) WHERE user_id = ?',
-        [storeName, payoutAccount, userId]
+        [storeName ?? null, payoutAccount ?? null, userId]
       );
 
       return res.status(200).json({ success: true, message: 'Merchant profile updated.' });
     } catch (err) {
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('[MerchantController] updateProfile error:', err.code || 'DB_ERROR', err.message);
+      return res.status(500).json({ success: false, error: 'Failed to update merchant profile.' });
     }
   }
 
@@ -83,9 +90,12 @@ export class MerchantController {
   static async listTransactions(req, res) {
     try {
       const pool = getPool();
-      const userId = req.user?.id || 'usr_creator';
+      const userId = req.user?.id;
+      if (!userId) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
 
-      // Find merchant id
+      // Find merchant id strictly owned by authenticated user
       const [mRows] = await pool.query('SELECT id FROM merchant_profiles WHERE user_id = ?', [userId]);
       const merchantId = mRows[0]?.id;
 
@@ -100,7 +110,8 @@ export class MerchantController {
 
       return res.status(200).json({ success: true, transactions: txRows });
     } catch (err) {
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('[MerchantController] listTransactions error:', err.code || 'DB_ERROR', err.message);
+      return res.status(500).json({ success: false, error: 'Failed to retrieve merchant transactions.' });
     }
   }
 }
