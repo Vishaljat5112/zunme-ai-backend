@@ -2,6 +2,58 @@ import { getPool } from '../db/pool.js';
 import crypto from 'crypto';
 import { AuthService } from '../services/authService.js';
 
+function normalizeUsdPrice(rawPrice) {
+  if (rawPrice === null || rawPrice === undefined || typeof rawPrice === 'boolean' || typeof rawPrice === 'object') {
+    return { valid: false, error: 'Price must be a valid non-negative USD amount.' };
+  }
+  const str = String(rawPrice).trim();
+  if (!str) {
+    return { valid: false, error: 'Price is required.' };
+  }
+  if (str.startsWith('-')) {
+    return { valid: false, error: 'Price cannot be negative.' };
+  }
+  const cleaned = str.replace(/^\$\s*/, '').replace(/,/g, '').trim();
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
+    return { valid: false, error: 'Price must be a valid non-negative USD amount (e.g. 29, $29, $29.99).' };
+  }
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 0) {
+    return { valid: false, error: 'Price must be a finite non-negative number.' };
+  }
+  const formatted = Number.isInteger(num) ? `$${num}` : `$${num.toFixed(2)}`;
+  if (formatted.length > 32) {
+    return { valid: false, error: 'Price exceeds maximum length.' };
+  }
+  return { valid: true, value: formatted };
+}
+
+function validatePlanFeatures(rawFeatures) {
+  if (rawFeatures === undefined) {
+    return { valid: true, value: [] };
+  }
+  if (!Array.isArray(rawFeatures)) {
+    return { valid: false, error: 'Features must be an array of strings.' };
+  }
+  const cleaned = rawFeatures
+    .map((f) => (typeof f === 'string' ? f.trim() : ''))
+    .filter(Boolean);
+  return { valid: true, value: cleaned };
+}
+
+async function recordPlanAudit(pool, req, action, resource) {
+  try {
+    const auditId = 'audit_' + crypto.randomBytes(6).toString('hex');
+    const actor = req.user?.email || req.user?.name || 'SuperAdmin';
+    const role = req.user?.role || 'SUPER_ADMIN';
+    await pool.query(
+      `INSERT INTO settings_audit_logs (id, actor, role, action, resource, ip_address, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'SUCCESS')`,
+      [auditId, String(actor).slice(0, 128), String(role).slice(0, 64), action, String(resource).slice(0, 255), req.ip || '127.0.0.1']
+    );
+  } catch {}
+}
+
 export class PlanController {
   /**
    * GET /api/admin/plans (also public / authenticated for user checkout)
@@ -50,18 +102,89 @@ export class PlanController {
   static async createPlan(req, res) {
     try {
       const pool = getPool();
-      const { id, name, price, billingPeriod, description, features, badge } = req.body;
-      const planId = id || 'plan_' + crypto.randomBytes(4).toString('hex');
-      const featStr = JSON.stringify(features || []);
+      const { id, name, price, billingPeriod, description, features, badge } = req.body || {};
 
+      const cleanName = typeof name === 'string' ? name.trim() : '';
+      if (!cleanName || cleanName.length > 128) {
+        return res.status(400).json({
+          success: false,
+          error: 'Plan name is required and must be 128 characters or fewer.'
+        });
+      }
+
+      const priceCheck = normalizeUsdPrice(price);
+      if (!priceCheck.valid) {
+        return res.status(400).json({ success: false, error: priceCheck.error });
+      }
+
+      const cleanBilling = billingPeriod === undefined ? 'per month' : (typeof billingPeriod === 'string' ? billingPeriod.trim() : '');
+      if (!cleanBilling || cleanBilling.length > 64) {
+        return res.status(400).json({
+          success: false,
+          error: 'Billing period is required and must be 64 characters or fewer.'
+        });
+      }
+
+      if (description !== undefined && typeof description !== 'string') {
+        return res.status(400).json({ success: false, error: 'Description must be a string.' });
+      }
+      const cleanDescription = typeof description === 'string' ? description.trim() : '';
+
+      const featuresCheck = validatePlanFeatures(features);
+      if (!featuresCheck.valid) {
+        return res.status(400).json({ success: false, error: featuresCheck.error });
+      }
+
+      let cleanBadge = null;
+      if (badge !== undefined && badge !== null) {
+        if (typeof badge !== 'string') {
+          return res.status(400).json({ success: false, error: 'Badge must be a string.' });
+        }
+        const trimmedBadge = badge.trim();
+        if (trimmedBadge.length > 64) {
+          return res.status(400).json({ success: false, error: 'Badge must be 64 characters or fewer.' });
+        }
+        cleanBadge = trimmedBadge || null;
+      }
+
+      const planId = typeof id === 'string' && id.trim() ? id.trim() : 'plan_' + crypto.randomBytes(4).toString('hex');
+      if (planId.length > 64) {
+        return res.status(400).json({ success: false, error: 'Plan ID must be 64 characters or fewer.' });
+      }
+
+      const [existingRows] = await pool.query('SELECT id FROM pricing_plans WHERE id = ? LIMIT 1', [planId]);
+      if (existingRows && existingRows.length > 0) {
+        return res.status(409).json({ success: false, error: 'A pricing plan with this ID already exists.' });
+      }
+
+      const featStr = JSON.stringify(featuresCheck.value);
       await pool.query(
         `INSERT INTO pricing_plans (id, name, price, billing_period, description, features, badge, is_current, active_subscribers)
          VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)`,
-        [planId, name, price, billingPeriod || 'per month', description || '', featStr, badge || null]
+        [planId, cleanName, priceCheck.value, cleanBilling, cleanDescription, featStr, cleanBadge]
       );
 
-      return res.status(201).json({ success: true, planId });
+      await recordPlanAudit(pool, req, 'PLAN_CREATE', `Created plan ${planId} (${cleanName}, ${priceCheck.value} ${cleanBilling})`);
+
+      return res.status(201).json({
+        success: true,
+        planId,
+        plan: {
+          id: planId,
+          name: cleanName,
+          price: priceCheck.value,
+          billingPeriod: cleanBilling,
+          description: cleanDescription,
+          features: featuresCheck.value,
+          badge: cleanBadge,
+          isCurrent: false,
+          activeSubscribers: 0
+        }
+      });
     } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({ success: false, error: 'A pricing plan with this ID already exists.' });
+      }
       return res.status(500).json({ success: false, error: err.message });
     }
   }
@@ -73,24 +196,119 @@ export class PlanController {
     try {
       const pool = getPool();
       const { id } = req.params;
-      const { name, price, billingPeriod, description, features, badge, isCurrent, activeSubscribers } = req.body;
-      const featStr = features ? JSON.stringify(features) : null;
+      const body = req.body || {};
+
+      const [existingRows] = await pool.query('SELECT * FROM pricing_plans WHERE id = ? LIMIT 1', [id]);
+      if (!existingRows || existingRows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Pricing plan not found.' });
+      }
+      const existing = existingRows[0];
+
+      let nextName = existing.name;
+      if (body.name !== undefined) {
+        const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
+        if (!cleanName || cleanName.length > 128) {
+          return res.status(400).json({ success: false, error: 'Plan name must be a non-empty string (max 128 chars).' });
+        }
+        nextName = cleanName;
+      }
+
+      let nextPrice = existing.price;
+      if (body.price !== undefined) {
+        const priceCheck = normalizeUsdPrice(body.price);
+        if (!priceCheck.valid) {
+          return res.status(400).json({ success: false, error: priceCheck.error });
+        }
+        nextPrice = priceCheck.value;
+      }
+
+      let nextBilling = existing.billing_period;
+      if (body.billingPeriod !== undefined) {
+        const cleanBilling = typeof body.billingPeriod === 'string' ? body.billingPeriod.trim() : '';
+        if (!cleanBilling || cleanBilling.length > 64) {
+          return res.status(400).json({ success: false, error: 'Billing period must be a non-empty string (max 64 chars).' });
+        }
+        nextBilling = cleanBilling;
+      }
+
+      let nextDescription = existing.description;
+      if (body.description !== undefined) {
+        if (typeof body.description !== 'string') {
+          return res.status(400).json({ success: false, error: 'Description must be a string.' });
+        }
+        nextDescription = body.description.trim();
+      }
+
+      let existingFeatures = [];
+      try { existingFeatures = JSON.parse(existing.features) || []; } catch {}
+      let nextFeatures = existingFeatures;
+      if (body.features !== undefined) {
+        const featuresCheck = validatePlanFeatures(body.features);
+        if (!featuresCheck.valid) {
+          return res.status(400).json({ success: false, error: featuresCheck.error });
+        }
+        nextFeatures = featuresCheck.value;
+      }
+
+      let nextBadge = existing.badge ?? null;
+      if ('badge' in body) {
+        if (body.badge === null || body.badge === '') {
+          nextBadge = null;
+        } else if (typeof body.badge === 'string') {
+          const trimmed = body.badge.trim();
+          if (trimmed.length > 64) {
+            return res.status(400).json({ success: false, error: 'Badge must be 64 characters or fewer.' });
+          }
+          nextBadge = trimmed || null;
+        } else {
+          return res.status(400).json({ success: false, error: 'Badge must be a string or null.' });
+        }
+      }
+
+      const nextIsCurrent = body.isCurrent !== undefined ? (body.isCurrent ? 1 : 0) : Number(existing.is_current || 0);
+      const nextActiveSubscribers = body.activeSubscribers !== undefined ? Number(body.activeSubscribers || 0) : Number(existing.active_subscribers || 0);
 
       await pool.query(
         `UPDATE pricing_plans
-         SET name = COALESCE(?, name),
-             price = COALESCE(?, price),
-             billing_period = COALESCE(?, billing_period),
-             description = COALESCE(?, description),
-             features = COALESCE(?, features),
-             badge = COALESCE(?, badge),
-             is_current = COALESCE(?, is_current),
-             active_subscribers = COALESCE(?, active_subscribers)
+         SET name = ?,
+             price = ?,
+             billing_period = ?,
+             description = ?,
+             features = ?,
+             badge = ?,
+             is_current = ?,
+             active_subscribers = ?
          WHERE id = ?`,
-        [name, price, billingPeriod, description, featStr, badge, isCurrent !== undefined ? (isCurrent ? 1 : 0) : null, activeSubscribers, id]
+        [
+          nextName,
+          nextPrice,
+          nextBilling,
+          nextDescription,
+          JSON.stringify(nextFeatures),
+          nextBadge,
+          nextIsCurrent,
+          nextActiveSubscribers,
+          id
+        ]
       );
 
-      return res.status(200).json({ success: true, id });
+      await recordPlanAudit(pool, req, 'PLAN_UPDATE', `Updated plan ${id} (${nextName}, ${nextPrice} ${nextBilling})`);
+
+      return res.status(200).json({
+        success: true,
+        id,
+        plan: {
+          id,
+          name: nextName,
+          price: nextPrice,
+          billingPeriod: nextBilling,
+          description: nextDescription,
+          features: nextFeatures,
+          badge: nextBadge,
+          isCurrent: Boolean(nextIsCurrent),
+          activeSubscribers: nextActiveSubscribers
+        }
+      });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
     }
@@ -103,7 +321,27 @@ export class PlanController {
     try {
       const pool = getPool();
       const { id } = req.params;
+
+      const [existingRows] = await pool.query('SELECT id, name FROM pricing_plans WHERE id = ? LIMIT 1', [id]);
+      if (!existingRows || existingRows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Pricing plan not found.' });
+      }
+      const existing = existingRows[0];
+
+      const [subRefRows] = await pool.query(
+        'SELECT COUNT(*) AS refCount FROM user_subscriptions WHERE plan_id = ?',
+        [id]
+      );
+      if (Number(subRefRows?.[0]?.refCount || 0) > 0) {
+        return res.status(409).json({
+          success: false,
+          error: 'Cannot delete plan referenced by active or historical subscriptions.'
+        });
+      }
+
       await pool.query('DELETE FROM pricing_plans WHERE id = ?', [id]);
+      await recordPlanAudit(pool, req, 'PLAN_DELETE', `Deleted plan ${id} (${existing.name})`);
+
       return res.status(200).json({ success: true, id });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
@@ -153,8 +391,11 @@ export class PlanController {
 
   /**
    * POST /api/admin/users/:id/assign-plan
+   * Validates planId against pricing_plans, replaces prior ACTIVE subscriptions transactionally,
+   * updates users.plan_badge with canonical plan name, and records an audit event.
    */
   static async assignPlan(req, res) {
+    let conn;
     try {
       const pool = getPool();
       const { id } = req.params;
@@ -176,8 +417,7 @@ export class PlanController {
         });
       }
 
-      const nextBadge = typeof planName === 'string' && planName.trim() ? planName.trim() : 'Pro Member';
-      if (AuthService.isSuspendedBadge(nextBadge)) {
+      if (typeof planName === 'string' && AuthService.isSuspendedBadge(planName.trim())) {
         return res.status(400).json({
           success: false,
           error: 'Plan assignment cannot be used to suspend an account.'
@@ -191,18 +431,95 @@ export class PlanController {
         });
       }
 
-      await pool.query('UPDATE users SET plan_badge = ? WHERE id = ?', [nextBadge, id]);
+      const requestedPlanId = typeof planId === 'string' ? planId.trim() : '';
+      if (!requestedPlanId) {
+        return res.status(400).json({
+          success: false,
+          error: 'Valid planId is required.'
+        });
+      }
 
-      const subId = 'sub_' + crypto.randomBytes(6).toString('hex');
-      await pool.query(
-        `INSERT INTO user_subscriptions (id, user_id, plan_id, status)
-         VALUES (?, ?, ?, 'ACTIVE')`,
-        [subId, id, planId || 'plan_pro']
+      const [planRows] = await pool.query(
+        'SELECT id, name FROM pricing_plans WHERE id = ? LIMIT 1',
+        [requestedPlanId]
+      );
+      if (!planRows || planRows.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'Selected pricing plan does not exist.'
+        });
+      }
+
+      const canonicalPlanName = String(planRows[0].name || '').trim();
+      if (!canonicalPlanName || AuthService.isSuspendedBadge(canonicalPlanName)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid pricing plan name.'
+        });
+      }
+      const nextBadge = canonicalPlanName.slice(0, 50);
+
+      conn = await pool.getConnection();
+      await conn.beginTransaction();
+
+      // Lock user row and deactivate all existing ACTIVE subscriptions before inserting new one
+      await conn.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [id]);
+      await conn.query(
+        `UPDATE user_subscriptions
+         SET status = 'REPLACED',
+             expires_at = COALESCE(expires_at, NOW())
+         WHERE user_id = ? AND status = 'ACTIVE'`,
+        [id]
       );
 
-      return res.status(200).json({ success: true, userId: id, planBadge: nextBadge });
+      await conn.query('UPDATE users SET plan_badge = ? WHERE id = ?', [nextBadge, id]);
+
+      const subId = 'sub_' + crypto.randomBytes(6).toString('hex');
+      await conn.query(
+        `INSERT INTO user_subscriptions (id, user_id, plan_id, status)
+         VALUES (?, ?, ?, 'ACTIVE')`,
+        [subId, id, requestedPlanId]
+      );
+
+      const logId = `log_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      await conn.query(
+        `INSERT INTO software_integration_audit_logs
+         (id, software_id, tenant_id, user_id, event_type, details, ip_address)
+         VALUES (?, 'platform-admin', 'default', ?, 'USER_PLAN_ASSIGNED', ?, ?)`,
+        [
+          logId,
+          req.user?.email || 'admin@zunme.ai',
+          JSON.stringify({
+            targetUserId: id,
+            previousPlanBadge: existingUser.plan_badge || null,
+            planId: requestedPlanId,
+            planName: canonicalPlanName,
+            subscriptionId: subId
+          }),
+          req.ip || '127.0.0.1'
+        ]
+      );
+
+      await conn.commit();
+
+      return res.status(200).json({
+        success: true,
+        userId: id,
+        planId: requestedPlanId,
+        planName: canonicalPlanName,
+        planBadge: nextBadge,
+        subscriptionId: subId
+      });
     } catch (err) {
-      return res.status(500).json({ success: false, error: err.message });
+      if (conn) {
+        try { await conn.rollback(); } catch {}
+      }
+      console.error('[PlanController] assignPlan error:', err.message);
+      return res.status(500).json({ success: false, error: 'Failed to assign plan.' });
+    } finally {
+      if (conn) {
+        try { conn.release(); } catch {}
+      }
     }
   }
 }

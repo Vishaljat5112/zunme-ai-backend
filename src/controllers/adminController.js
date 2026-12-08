@@ -256,9 +256,30 @@ export class AdminController {
         }
       } catch {}
 
+      const activeSubByUser = new Map();
+      try {
+        const [subRows] = await pool.query(`
+          SELECT us.user_id, us.plan_id, p.name AS plan_name
+          FROM user_subscriptions us
+          JOIN pricing_plans p ON p.id = us.plan_id
+          WHERE us.status = 'ACTIVE'
+          ORDER BY us.started_at DESC, us.id DESC
+        `);
+        for (const s of subRows) {
+          const uid = String(s.user_id);
+          if (!activeSubByUser.has(uid)) {
+            activeSubByUser.set(uid, {
+              planId: String(s.plan_id),
+              planName: String(s.plan_name)
+            });
+          }
+        }
+      } catch {}
+
       const users = rows.map((u) => {
         const role = AuthService.normalizeRole(u.role);
         const isSuspended = AuthService.isSuspended(u);
+        const activeSub = activeSubByUser.get(String(u.id));
 
         return {
           id: u.id,
@@ -266,6 +287,9 @@ export class AdminController {
           email: u.email,
           role,
           status: isSuspended ? 'SUSPENDED' : 'ACTIVE',
+          planBadge: u.plan_badge || 'Active Member',
+          planId: activeSub?.planId || null,
+          planName: activeSub?.planName || u.plan_badge || null,
           joinedDate: u.created_at
             ? new Date(u.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
             : 'Nov 2026',
@@ -346,6 +370,17 @@ export class AdminController {
         }
       }
 
+      if (
+        requestedRole !== undefined &&
+        requestedRole !== existingRole &&
+        String(id) === String(req.user?.id)
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: 'You cannot change your own role while signed in.'
+        });
+      }
+
       let targetBadge = existingUser.plan_badge || 'Pro Member';
       if (normalizedStatus === 'SUSPENDED') {
         targetBadge = 'Suspended';
@@ -361,25 +396,54 @@ export class AdminController {
 
       await pool.query('UPDATE users SET plan_badge = ?, role = ? WHERE id = ?', [targetBadge, nextRole, id]);
 
+      const previousStatus = AuthService.isSuspended(existingUser) ? 'SUSPENDED' : 'ACTIVE';
+      const statusChanged = normalizedStatus !== undefined && normalizedStatus !== previousStatus;
+      const roleChanged = requestedRole !== undefined && nextRole !== existingRole;
+      const eventType = roleChanged && !statusChanged ? 'USER_ROLE_CHANGE' : 'USER_STATUS_CHANGE';
+
+      const auditDetails = {
+        targetUserId: id,
+        newBadge: targetBadge
+      };
+      if (normalizedStatus !== undefined) {
+        auditDetails.previousStatus = previousStatus;
+        auditDetails.newStatus = normalizedStatus;
+      }
+      if (requestedRole !== undefined) {
+        auditDetails.previousRole = existingRole;
+        auditDetails.newRole = nextRole;
+      }
+
       // Record audit log entry
       try {
         const logId = `log_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
         await pool.query(
           `INSERT INTO software_integration_audit_logs 
            (id, software_id, tenant_id, user_id, event_type, details, ip_address)
-           VALUES (?, 'platform-admin', 'default', ?, 'USER_STATUS_CHANGE', ?, ?)`,
+           VALUES (?, 'platform-admin', 'default', ?, ?, ?, ?)`,
           [
             logId,
             req.user?.email || 'admin@zunme.ai',
-            JSON.stringify({ targetUserId: id, newStatus: status, newBadge: targetBadge }),
+            eventType,
+            JSON.stringify(auditDetails),
             req.ip || '127.0.0.1'
           ]
         );
       } catch {}
 
+      const responseMessage =
+        roleChanged && !statusChanged
+          ? `User ${id} role successfully updated from ${existingRole} to ${nextRole}.`
+          : normalizedStatus !== undefined
+            ? `User ${id} status successfully updated to ${normalizedStatus}.`
+            : `User ${id} governance record updated.`;
+
       return res.status(200).json({
         success: true,
-        message: `User ${id} status successfully updated to ${status || targetBadge}.`
+        role: nextRole,
+        status: normalizedStatus || previousStatus,
+        planBadge: targetBadge,
+        message: responseMessage
       });
     } catch (err) {
       console.error('[AdminController] updateUserStatus error:', err.message);
@@ -389,57 +453,139 @@ export class AdminController {
 
   /**
    * GET /api/admin/audit-logs
-   * Returns live dynamic audit trails from database.
+   * Returns paginated live dynamic audit trails from database.
    */
   static async getAuditLogs(req, res) {
     try {
       const pool = getPool();
 
-      const [rows] = await pool.query(`
-        SELECT id, software_id, user_id, event_type, details, ip_address, created_at
-        FROM software_integration_audit_logs
-        ORDER BY created_at DESC
-        LIMIT 50
-      `);
+      const rawPage = Number.parseInt(String(req.query?.page ?? '1'), 10);
+      const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
 
-      let settingsRows = [];
-      try {
-        const [sRows] = await pool.query(`
-          SELECT id, actor, role, action, resource, ip_address, status, created_at
-          FROM settings_audit_logs
-          ORDER BY created_at DESC
-          LIMIT 50
-        `);
-        settingsRows = sRows || [];
-      } catch {}
+      const rawLimit = Number.parseInt(String(req.query?.limit ?? '50'), 10);
+      const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 50;
 
-      const dbLogs = (rows || []).map((r) => ({
-        id: r.id,
-        actor: r.user_id || 'admin',
-        role: (r.user_id && r.user_id.includes('superadmin')) ? 'SUPER_ADMIN' : 'ADMIN',
-        action: r.event_type || 'SYSTEM_ACTION',
-        resource: r.software_id || 'Platform Core',
-        ipAddress: r.ip_address || '127.0.0.1',
-        timestamp: r.created_at || new Date().toISOString(),
-        status: 'SUCCESS'
-      }));
+      const search = typeof req.query?.search === 'string' ? req.query.search.trim() : '';
+      const rawStatus = typeof req.query?.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+      const statusFilter = ['SUCCESS', 'WARNING', 'FAILED'].includes(rawStatus) ? rawStatus : '';
 
-      const settLogs = settingsRows.map((s) => ({
-        id: s.id,
-        actor: s.actor || 'SuperAdmin',
-        role: s.role || 'SUPER_ADMIN',
-        action: s.action || 'SETTINGS_UPDATE',
-        resource: s.resource || 'platform_settings',
-        ipAddress: s.ip_address || '127.0.0.1',
-        timestamp: s.created_at || new Date().toISOString(),
-        status: s.status || 'SUCCESS'
-      }));
+      const baseUnionSql = `
+        SELECT
+          sa.id COLLATE utf8mb4_unicode_ci AS id,
+          COALESCE(NULLIF(TRIM(sa.user_id), ''), 'system') COLLATE utf8mb4_unicode_ci AS actor,
+          u.role COLLATE utf8mb4_unicode_ci AS db_role,
+          NULL AS stored_role,
+          sa.event_type COLLATE utf8mb4_unicode_ci AS action,
+          sa.software_id COLLATE utf8mb4_unicode_ci AS resource,
+          sa.details COLLATE utf8mb4_unicode_ci AS raw_details,
+          sa.ip_address COLLATE utf8mb4_unicode_ci AS ip_address,
+          NULL AS stored_status,
+          sa.created_at AS created_at,
+          'software' COLLATE utf8mb4_unicode_ci AS source_table
+        FROM software_integration_audit_logs sa
+        LEFT JOIN users u
+          ON u.email COLLATE utf8mb4_unicode_ci = sa.user_id COLLATE utf8mb4_unicode_ci
+          OR u.id COLLATE utf8mb4_unicode_ci = sa.user_id COLLATE utf8mb4_unicode_ci
 
-      const combined = [...settLogs, ...dbLogs]
-        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-        .slice(0, 50);
+        UNION ALL
 
-      return res.status(200).json({ success: true, auditLogs: combined });
+        SELECT
+          sl.id COLLATE utf8mb4_unicode_ci AS id,
+          sl.actor COLLATE utf8mb4_unicode_ci AS actor,
+          u2.role COLLATE utf8mb4_unicode_ci AS db_role,
+          sl.role COLLATE utf8mb4_unicode_ci AS stored_role,
+          sl.action COLLATE utf8mb4_unicode_ci AS action,
+          sl.resource COLLATE utf8mb4_unicode_ci AS resource,
+          NULL AS raw_details,
+          sl.ip_address COLLATE utf8mb4_unicode_ci AS ip_address,
+          sl.status COLLATE utf8mb4_unicode_ci AS stored_status,
+          sl.created_at AS created_at,
+          'settings' COLLATE utf8mb4_unicode_ci AS source_table
+        FROM settings_audit_logs sl
+        LEFT JOIN users u2
+          ON u2.email COLLATE utf8mb4_unicode_ci = sl.actor COLLATE utf8mb4_unicode_ci
+          OR u2.id COLLATE utf8mb4_unicode_ci = sl.actor COLLATE utf8mb4_unicode_ci
+      `;
+
+      const whereClauses = [];
+      const whereParams = [];
+
+      if (search) {
+        const likePattern = `%${search}%`;
+        whereClauses.push(
+          '(combined.actor LIKE ? OR combined.action LIKE ? OR combined.resource LIKE ? OR COALESCE(combined.ip_address, \'\') LIKE ?)'
+        );
+        whereParams.push(likePattern, likePattern, likePattern, likePattern);
+      }
+
+      if (statusFilter) {
+        whereClauses.push(
+          `(UPPER(COALESCE(combined.stored_status, '')) = ? OR (combined.stored_status IS NULL AND JSON_VALID(combined.raw_details) AND UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(combined.raw_details, '$.status')), '')) = ?))`
+        );
+        whereParams.push(statusFilter, statusFilter);
+      }
+
+      const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+
+      const [countRows] = await pool.query(
+        `SELECT COUNT(*) AS total FROM (${baseUnionSql}) AS combined ${whereSql}`,
+        whereParams
+      );
+      const total = Number(countRows?.[0]?.total || 0);
+      const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
+      const offset = (page - 1) * limit;
+
+      const [rows] = await pool.query(
+        `SELECT * FROM (${baseUnionSql}) AS combined ${whereSql} ORDER BY combined.created_at DESC, combined.source_table ASC, combined.id DESC LIMIT ? OFFSET ?`,
+        [...whereParams, limit, offset]
+      );
+
+      const auditLogs = (rows || []).map((r) => {
+        let parsedDetails = null;
+        if (r.raw_details !== null && r.raw_details !== undefined && String(r.raw_details).trim() !== '') {
+          try {
+            parsedDetails = JSON.parse(r.raw_details);
+          } catch {
+            parsedDetails = String(r.raw_details);
+          }
+        }
+
+        let resolvedStatus = null;
+        if (r.stored_status) {
+          resolvedStatus = String(r.stored_status).toUpperCase();
+        } else if (
+          parsedDetails &&
+          typeof parsedDetails === 'object' &&
+          !Array.isArray(parsedDetails) &&
+          typeof parsedDetails.status === 'string' &&
+          parsedDetails.status.trim()
+        ) {
+          resolvedStatus = parsedDetails.status.trim().toUpperCase();
+        }
+
+        return {
+          id: r.id,
+          actor: r.actor || 'system',
+          role: r.db_role || r.stored_role || null,
+          action: r.action || 'SYSTEM_ACTION',
+          resource: r.resource || 'Platform Core',
+          ipAddress: r.ip_address || '127.0.0.1',
+          timestamp: r.created_at || new Date().toISOString(),
+          status: resolvedStatus,
+          details: parsedDetails
+        };
+      });
+
+      return res.status(200).json({
+        success: true,
+        auditLogs,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages
+        }
+      });
     } catch (err) {
       console.error('[AdminController] getAuditLogs error:', err.message);
       return res.status(500).json({ success: false, error: err.message });

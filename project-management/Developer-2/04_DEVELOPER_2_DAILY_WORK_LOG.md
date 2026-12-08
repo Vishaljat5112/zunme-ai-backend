@@ -38,6 +38,67 @@
 - **Remaining Work:** All 27 assigned tasks (`TASK-025, 026` P0; `TASK-012, 014, 015, 016, 018, 019, 020, 021, 038, 039, 043, 044, 045` P1; `TASK-022, 023, 024, 031, 032, 033, 034, 035, 040, 041` P2; `TASK-036, 037` P3).
 - **Next Task Recommendation:** **`TASK-026` — Word Processor AI Live Check & UI Polish** *(P0 | EASY | 1.5d | Dep: None)* — start code fixes (`documentConverter.ts` HTML regex, `Accept` UX, `apiClient.ts` timeout) immediately, and coordinate with Dev 1 on `TASK-006` so **`TASK-025` (Design Studio & Brand Identity Backend)** migration `020` merges cleanly.
 
+### Day 1 — 2026-12-08 (TASK-014 Final End-to-End Verification & Closure Check)
+- **Date:** 2026-12-08
+- **Assigned Task ID:** `TASK-014`
+- **Task Name:** Super Admin Role-Change & Plan-Assign UI
+- **Work Actually Completed:**
+  - Verified full TASK-014 implementation plus minor plan-dropdown UX fix in `SuperAdminUsersPage.tsx` (unassigned users display `"Select a plan"` instead of pre-selecting `plans[0]`, and **Assign Plan** stays disabled until a valid plan is explicitly selected and target user is not `SUSPENDED`).
+  - Executed live HTTP + MySQL verification against running backend (`http://127.0.0.1:5000/api`) with temporary synthetic test users (all temporary users, subscriptions, and audit logs cleaned up and verified at `0` rows remaining).
+  - Re-ran automated backend test suite, TypeScript check, production Vite build, and attempted Chrome DevTools MCP browser E2E testing.
+- **Files / Modules Changed:**
+  - **Frontend (`zunmi-ai-frontend`):** `src/pages/super-admin/SuperAdminUsersPage.tsx`, `src/services/apiClient.ts`, `src/types/index.ts`
+  - **Backend (`zunme-ai-backend`):** `src/controllers/adminController.js`, `src/controllers/planController.js`, `src/tests/superAdminUserGovernance.test.js` (untracked test suite)
+- **Tests Performed & Actual Results:**
+  - **Backend `node --test`** (`superAdminUserGovernance.test.js`, `authSuspensionSecurity.test.js`, `creatorEarnings.test.js`, `merchantBalance.test.js`): `32/32` passed (`4` top-level tests + `28` nested subtests; `0` failed, `0` skipped, exit code `0`).
+  - **Live Backend API + MySQL E2E Script** (`7/7` check groups passed, exit code `0`): `GET /api/admin/plans` (200), `GET /api/admin/users` deduplication with historical duplicate `ACTIVE` rows, `PATCH /api/admin/users/:id` RBAC/self-role/invalid-role checks (`401`/`403`/`400`) + `USER_ROLE_CHANGE` audit without `USER_STATUS_CHANGE`, `POST /api/admin/users/:id/assign-plan` canonical DB plan name + `users.plan_badge` update + `REPLACED` prior active rows + single `ACTIVE` invariant + `USER_PLAN_ASSIGNED` audit + suspended-user `400` block; cleanup verified (`usersLeft=0, subsLeft=0, auditLogsLeft=0`).
+  - **Frontend TypeScript (`npx tsc --noEmit`):** Passed (`0` errors, exit code `0`).
+  - **Frontend Production Build (`npm run build`):** Passed (`tsc && vite build`, `2606` modules transformed, built in `27.10s`, exit code `0`).
+- **Browser Verification Results:** **BLOCKED** — Chrome DevTools MCP failed to attach (`DevToolsActivePort` missing at `C:\Users\Admin\AppData\Local\Google\Chrome\User Data\DevToolsActivePort`, `ENOENT`). Interactive Chrome tests (Tests A–D, role-change UI, modal UX, responsive 1366x768/768x1024/375x812, and route regression checks) were **not** executed live in Chrome and remain pending manual/Chrome verification. Source-code review and build checks passed separately.
+- **Remaining Blockers:** Enable Chrome remote debugging (`chrome://inspect/#remote-debugging` / `DevToolsActivePort`) and sign in with an authorized Super Admin test session to complete live UI verification before commit.
+- **Git Status:** Uncommitted changes on `main` in both repositories (`zunme-ai-backend` and `zunmi-ai-frontend`); zero staged/committed/pushed changes; `git diff --check` clean in both repos.
+- **Final Task Status:** `TASK-014 IMPLEMENTATION COMPLETE — BROWSER VERIFICATION BLOCKED`
+- **Git Commit ID:** *(Not committed — awaiting live browser verification sign-off)*
+- **Remaining Work:** Live browser click-through of `/super-admin/users` (Tests A–D, Role Change UI, Details Modal, Responsive/Regression navigation).
+- **Next Task Recommendation:** Complete manual/Chrome verification of `TASK-014` once `DevToolsActivePort` / Super Admin browser session is ready, then proceed per Dev 2 review (`TASK-015` when approved).
+
+### Day 1 — 2026-12-08 (TASK-015 Implementation: Super Admin Plans CRUD, USD Fix & Audit Logging)
+- **Date:** 2026-12-08
+- **Assigned Task ID:** `TASK-015`
+- **Task Name:** Super Admin Plans — `$` Fix, Create/Delete Plan UI & Audit Logging
+- **Work Actually Completed:**
+  - **Backend (`planController.js`):** Added `normalizeUsdPrice` (`$29`, `$29.99`, `$0`, rejecting negative/non-finite/invalid values), `validatePlanFeatures`, and `recordPlanAudit` (`settings_audit_logs`: `PLAN_CREATE`, `PLAN_UPDATE`, `PLAN_DELETE`). Updated `createPlan` (validation, `409` duplicate ID, canonical `plan` response), `updatePlan` (`404` check, `undefined` SQL bind prevention, partial update preservation, explicit `badge: null` clearing), and `deletePlan` (`404` check, `409 Conflict` when referenced by any `user_subscriptions` row including `ACTIVE`/`REPLACED`, audit logging). Preserved TASK-014 `assignPlan` untouched.
+  - **Frontend (`SuperAdminPlansPage.tsx`, `apiClient.ts`):** Added `formatUsdPrice` helper and Create Plan modal/form (`Create Plan` button, Name, USD Price, Billing Cadence presets + custom text, optional Badge with blank-to-clear support, Description, Features list, `isSaving` lock), Delete Plan confirmation modal (`deletingPlanId` lock, disabled when `activeSubscribers > 0`, surfaces `409` errors), and canonical server refresh after Create/Edit/Delete.
+  - **Automated Tests (`src/tests/superAdminPlansCrud.test.js`):** Added 6 subtests covering Create, Update, Delete, subscription protection, audit logging, and HTTP RBAC (`401`/`403`/`201`).
+- **Files / Modules Changed:**
+  - **Backend (`zunme-ai-backend`):** `src/controllers/planController.js`, `src/tests/superAdminPlansCrud.test.js` (new)
+  - **Frontend (`zunmi-ai-frontend`):** `src/pages/super-admin/SuperAdminPlansPage.tsx`, `src/services/apiClient.ts`
+- **Tests Performed & Actual Results:**
+  - **Backend 5-Suite `node --test`:** `39/39` passed (`0` failed, `0` skipped, exit code `0`) across `superAdminPlansCrud.test.js`, `superAdminUserGovernance.test.js`, `authSuspensionSecurity.test.js`, `creatorEarnings.test.js`, and `merchantBalance.test.js`.
+  - **Frontend `npx tsc --noEmit`:** Passed (`0` errors, exit code `0`).
+  - **Frontend `npm run build`:** Passed (`tsc && vite build`, `2606` modules transformed, built in `26.25s`, exit code `0`).
+- **Browser Verification Results:** **BLOCKED** — Chrome DevTools MCP could not attach (`DevToolsActivePort` missing). Live UI verification of Create/Edit/Delete Plan, `$` persistence across refresh, Audit Logs view, and responsive viewports remains pending manual/Chrome execution.
+- **Git Status:** Uncommitted changes on `main` in both repositories (`zunme-ai-backend` and `zunmi-ai-frontend`); zero staged/committed/pushed changes; TASK-014 changes preserved.
+- **Final Task Status:** `TASK-015 IMPLEMENTATION COMPLETE — BROWSER VERIFICATION BLOCKED`
+- **Remaining Blockers:** Chrome remote debugging (`DevToolsActivePort`) / authenticated Super Admin browser session for live UI verification.
+
+### Day 1 — 2026-12-08 (TASK-016 Implementation: Audit Log Details & Pagination)
+- **Date:** 2026-12-08
+- **Assigned Task ID:** `TASK-016`
+- **Task Name:** Super Admin Audit Log Details & Pagination
+- **Work Actually Completed:**
+  - **Backend (`adminController.js` `getAuditLogs` only):** Replaced hardcoded `LIMIT 50` + in-memory slice with parameterized `UNION ALL` across `software_integration_audit_logs` and `settings_audit_logs`, global `ORDER BY created_at DESC, source_table ASC, id DESC LIMIT ? OFFSET ?`, DB `COUNT(*)`, `LEFT JOIN users` role resolution (removing string-guessing), safe `details` JSON parsing, genuine `status` extraction (no fabricated `SUCCESS`), and optional `search`/`status` server-side filters. Preserved `getUsers`, `updateUserStatus`, and TASK-014 `assignPlan`.
+  - **Frontend (`SuperAdminAuditLogsPage.tsx`, `apiClient.ts`, `types/index.ts`):** Added pagination state (`page`, `limit`, `total`, `totalPages`), range indicator, rows-per-page selector (`25`, `50`, `100`), Previous/Next controls, loading/error/retry states, backward-compatible `getAdminAuditLogs(params?)`, and formatted `details` JSON display in the Inspect modal.
+  - **Automated Tests (`src/tests/superAdminAuditLogs.test.js`):** Added 7 subtests covering pagination, bounds, malformed JSON, unresolved role/missing status, empty set, filters, DB 500, and HTTP RBAC.
+- **Files / Modules Changed:**
+  - **Backend (`zunme-ai-backend`):** `src/controllers/adminController.js`, `src/tests/superAdminAuditLogs.test.js` (new)
+  - **Frontend (`zunmi-ai-frontend`):** `src/pages/super-admin/SuperAdminAuditLogsPage.tsx`, `src/services/apiClient.ts`, `src/types/index.ts`
+- **Tests Performed & Actual Results:**
+  - **Backend 6-Suite `node --test`:** `47/47` passed (`0` failed, `0` skipped, exit code `0`) across `superAdminAuditLogs.test.js`, `superAdminPlansCrud.test.js`, `superAdminUserGovernance.test.js`, `authSuspensionSecurity.test.js`, `creatorEarnings.test.js`, and `merchantBalance.test.js`.
+  - **Frontend `npx tsc --noEmit` & `npm run build`:** Both passed (`0` errors, `2606` modules built in `30.87s`, exit code `0`).
+- **Browser Verification Status:** **BLOCKED** — Chrome DevTools MCP unavailable (`DevToolsActivePort` missing). Live UI verification of `/super-admin/audit-logs` pagination, Inspect modal `details` JSON, and responsive viewports remains pending manual/Chrome execution.
+- **Remaining Blockers:** Chrome remote debugging (`DevToolsActivePort`) / Super Admin browser session for live UI verification.
+
 <!-- APPEND NEW DAILY ENTRIES BELOW THIS LINE USING THIS FORMAT:
 ### Day N — YYYY-MM-DD
 - **Date:** YYYY-MM-DD
@@ -66,7 +127,7 @@
 
 | Task ID | Priority | Task Name | Started Date | Current Progress | Remaining Work |
 |---|---|---|---|---|---|
-| *(None yet)* | — | — | — | — | — |
+| `TASK-014` | P1 | Super Admin Role-Change & Plan-Assign UI | 2026-12-08 | Implementation, minor dropdown UX fix, backend live E2E, `32/32` tests, `tsc`, and `vite build` complete | Live Chrome browser verification (`BLOCKED` on `DevToolsActivePort`) |
 
 ---
 
@@ -87,6 +148,11 @@
 | Date | Task ID | Command / Check Run | Observed Result | Notes |
 |---|---|---|---|---|
 | 2026-12-07 | *(Baseline)* | Pre-allocation audit baseline | `wordProcessorAi.test.js`: `16/16` pass; Word Processor CRUD/Attachments live MySQL smoke test pass; `zunmi-ai-frontend` has no Vitest runner yet (`TASK-012`) | Recorded prior to Dev 2 sprint start |
+| 2026-12-08 | `TASK-014` | `node --test superAdminUserGovernance authSuspensionSecurity creatorEarnings merchantBalance` | `32/32` pass (`0` fail, `0` skipped, exit `0`) | Verified transaction rollback, RBAC, dedup, audit |
+| 2026-12-08 | `TASK-014` | Live HTTP + MySQL E2E (`GET /admin/plans`, `GET /admin/users`, `PATCH /admin/users/:id`, `POST /admin/users/:id/assign-plan`) | `7/7` check groups pass (`0` temp rows left) | Verified live Express + MySQL persistence and audit logs |
+| 2026-12-08 | `TASK-014` | `npx tsc --noEmit` & `npm run build` (`zunmi-ai-frontend`) | Both pass (`0` errors, `2606` modules built) | Chrome DevTools MCP browser E2E `BLOCKED` (`DevToolsActivePort` missing) |
+| 2026-12-08 | `TASK-015` | `node --test` (5 suites incl. `superAdminPlansCrud.test.js`) + `tsc --noEmit` + `npm run build` | `39/39` backend tests pass (`0` fail); `tsc` & `vite build` pass (`0` errors) | Chrome browser E2E `BLOCKED` (`DevToolsActivePort` missing) |
+| 2026-12-08 | `TASK-016` | `node --test` (6 suites incl. `superAdminAuditLogs.test.js`) + `tsc --noEmit` + `npm run build` | `47/47` backend tests pass (`0` fail); `tsc` & `vite build` pass (`0` errors) | Chrome browser E2E `BLOCKED` (`DevToolsActivePort` missing) |
 
 ---
 
