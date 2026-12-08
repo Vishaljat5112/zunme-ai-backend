@@ -168,7 +168,11 @@ export class AdminController {
         activePaidUsers = Number(mrrRows[0]?.activePaidUsers || 0);
       } catch {}
 
-      // 6. Real DB round-trip latency measurement
+      // 6. Platform-wide Library Asset Count
+      const [[libCountRow]] = await pool.query('SELECT COUNT(*) AS cnt FROM library_items');
+      const totalLibraryItems = Number(libCountRow?.cnt || 0);
+
+      // 7. Real DB round-trip latency measurement
       let dbConnected = true;
       let dbLatencyMs = 0;
       try {
@@ -205,6 +209,7 @@ export class AdminController {
           totalConversations,
           totalMessages,
           totalSearches,
+          totalLibraryItems,
           totalIntegrations,
           activeIntegrations,
           auditLogCount,

@@ -99,6 +99,73 @@
 - **Browser Verification Status:** **BLOCKED** — Chrome DevTools MCP unavailable (`DevToolsActivePort` missing). Live UI verification of `/super-admin/audit-logs` pagination, Inspect modal `details` JSON, and responsive viewports remains pending manual/Chrome execution.
 - **Remaining Blockers:** Chrome remote debugging (`DevToolsActivePort`) / Super Admin browser session for live UI verification.
 
+### Day 1 — 2026-12-08 (TASK-018 Implementation: Admin Library Asset Count)
+- **Date:** 2026-12-08
+- **Assigned Task ID:** `TASK-018`
+- **Task Name:** Admin Overview Library Asset Count
+- **Work Actually Completed:**
+  - **Backend (`adminController.js` `getMetrics` only):** Added platform-wide `SELECT COUNT(*) AS cnt FROM library_items` returning numeric `totalLibraryItems` inside `metrics` without altering existing metrics fields or `requireRole('ADMIN', 'SUPER_ADMIN')`.
+  - **Frontend (`AdminDashboardPage.tsx`):** Removed user-scoped `apiClient.getLibraryItems()` call and `libraryItems` state; updated **Total Platform Content Assets** card to use `Number(metrics.totalLibraryItems ?? 0)` (`warehouseAssets.length + totalLibraryItemsCount` and `{totalLibraryItemsCount} saved in library`).
+  - **Automated Tests (`src/tests/adminLibraryMetrics.test.js`):** Added 4 subtests covering numeric `totalLibraryItems`, empty table (`0`), DB error (`500`), and HTTP RBAC (`401`/`403`/`200`).
+- **Files / Modules Changed:**
+  - **Backend (`zunme-ai-backend`):** `src/controllers/adminController.js`, `src/tests/adminLibraryMetrics.test.js` (new)
+  - **Frontend (`zunmi-ai-frontend`):** `src/pages/admin/AdminDashboardPage.tsx`
+- **Tests Performed & Actual Results:**
+  - **Backend 7-Suite `node --test`:** `52/52` passed (`0` failed, `0` skipped, exit code `0`) across `adminLibraryMetrics.test.js`, `superAdminAuditLogs.test.js`, `superAdminPlansCrud.test.js`, `superAdminUserGovernance.test.js`, `authSuspensionSecurity.test.js`, `creatorEarnings.test.js`, and `merchantBalance.test.js`.
+  - **Frontend `npx tsc --noEmit` & `npm run build`:** Executed via `task-1321`.
+- **Browser Verification Status:** **BLOCKED** — Chrome DevTools MCP unavailable (`DevToolsActivePort` missing). Live UI verification of `/admin/dashboard` remains pending manual/Chrome execution.
+- **Remaining Blockers:** Chrome remote debugging (`DevToolsActivePort`) / Admin browser session for live UI verification.
+
+### Day 1 — 2026-12-08 (TASK-038 Implementation: CRM Won-Deals, BANT Field & N+1 Projects)
+- **Date:** 2026-12-08
+- **Assigned Task ID:** `TASK-038`
+- **Task Name:** Fix CRM Won-Deals, BANT Field & N+1 Projects
+- **Work Actually Completed:**
+  - **Backend (`crmService.js`):** Replaced `'CLOSED_WON'` with canonical `'WON'` in `getAdminStats()` (`wonDealsCount`, `wonDealsValue`) and replaced `l.role` with `l.jobTitle` in `LEAD_QUALIFICATION` BANT authority classification.
+  - **Frontend (`BusinessWorkspacePage.tsx`):** Removed N+1 `Promise.all(... getCrmProjectById(p.id) ...)` loop in `fetchProjects()`, setting `setRealProjects(res.projects)` directly from `getCrmProjects()`.
+  - **Automated Tests (`src/tests/crmTask038.test.js`):** Added 2 subtests verifying `getAdminStats` `'WON'` SQL + counts and `LEAD_QUALIFICATION` `l.jobTitle` + `null` handling.
+- **Files / Modules Changed:**
+  - **Backend (`zunme-ai-backend`):** `src/services/crmService.js`, `src/tests/crmTask038.test.js` (new)
+  - **Frontend (`zunmi-ai-frontend`):** `src/pages/business/BusinessWorkspacePage.tsx`
+- **Tests Performed & Actual Results:**
+  - **`node --test src/tests/crmTask038.test.js`:** `3/3` passed (`0` failed, `0` skipped, exit code `0`).
+  - **Frontend `npx tsc --noEmit` & `npm run build`:** Both passed (`0` errors, `2606` modules built in `41.16s`, exit code `0`).
+- **Browser Verification Status:** **BLOCKED** — Chrome DevTools MCP unavailable (`DevToolsActivePort` missing). Live UI verification of CRM Dashboard & Business Workspace remains pending manual/Chrome execution.
+- **Remaining Blockers:** Chrome remote debugging (`DevToolsActivePort`) for live UI verification.
+
+### Day 1 — 2026-12-08 (TASK-045 Implementation: Remove Fake Ads SQL Defaults & ROAS/CPA Fallbacks)
+- **Date:** 2026-12-08
+- **Assigned Task ID:** `TASK-045`
+- **Task Name:** Remove Fake Ads SQL Defaults & ROAS/CPA Fallbacks
+- **Work Actually Completed:**
+  - **Backend / Database (`006_full_platform_schema.sql`, `020_ad_campaigns_zero_defaults.sql`):** Reset `ad_campaigns` defaults (`impressions INT DEFAULT 0`, `clicks INT DEFAULT 0`, `spend DECIMAL(10,2) DEFAULT 0.00`), created forward-only migration `020_ad_campaigns_zero_defaults.sql` without altering existing rows, and applied to local dev DB (`SHOW CREATE TABLE ad_campaigns` verified). Kept `TASK-004` (`AdsController`) untouched on HOLD.
+  - **Frontend (`ZunmeAdsPage.tsx`):** Replaced hardcoded `'4.2'` ROAS fallback with `'0.0'` (`totalSpend > 0` check preserved) and `'2.14'` CPA fallback with `'0.00'` (`totalConversions > 0` check preserved).
+  - **Automated Tests (`src/tests/adsTask045.test.js`):** Added 2 subtests verifying `006` and `020` migration safety.
+- **Files / Modules Changed:**
+  - **Backend (`zunme-ai-backend`):** `src/db/migrations/006_full_platform_schema.sql`, `src/db/migrations/020_ad_campaigns_zero_defaults.sql` (new), `src/tests/adsTask045.test.js` (new)
+  - **Frontend (`zunmi-ai-frontend`):** `src/pages/ads/ZunmeAdsPage.tsx`
+- **Tests Performed & Actual Results:**
+  - **`node --test src/tests/adsTask045.test.js`:** `3/3` passed (`0` failed, `0` skipped, exit code `0`).
+  - **MySQL `SHOW CREATE TABLE ad_campaigns`:** Verified `impressions DEFAULT 0`, `clicks DEFAULT 0`, `spend DEFAULT 0.00`.
+  - **Frontend `npx tsc --noEmit` & `npm run build`:** Executed via `task-1458`.
+- **Remaining Blockers:** Live Chrome browser verification pending (`DevToolsActivePort` unavailable); `TASK-004` (`AdsController` auth fallback, Dev 1) remains ON HOLD.
+
+### Day 1 — 2026-12-08 (TASK-021 Implementation: Admin SEO Scope & Hardcoded KPI)
+- **Date:** 2026-12-08
+- **Assigned Task ID:** `TASK-021`
+- **Task Name:** Fix Admin SEO Scope & Hardcoded KPI
+- **Work Actually Completed:**
+  - **Backend (`seoController.js`, `apiRouter.js`):** Added `GET /api/admin/seo/overview` (`requireRole('ADMIN', 'SUPER_ADMIN')`) returning platform-wide `totalProjects` (`seo_projects`), `totalKeywords`, `avgDifficulty`, `publishedKeywords` (`seo_keywords`), and recent keywords while keeping `/api/seo/*` user-scoped.
+  - **Frontend (`apiClient.ts`, `AdminSEOMarketingPage.tsx`):** Added `getAdminSeoOverview()`, replaced `getSeoKeywords()` and hardcoded `4` (`Published Cornerstone Articles`) with `Active SEO Projects` (`metrics.totalProjects`), and added loading/error/empty/refresh states.
+  - **Automated Tests (`src/tests/adminSeoOverview.test.js`):** Added 4 subtests covering platform-wide metrics, empty tables, user-scoped `listKeywords` isolation, and HTTP RBAC (`401`/`403`/`200`).
+- **Files / Modules Changed:**
+  - **Backend (`zunme-ai-backend`):** `src/controllers/seoController.js`, `src/routes/apiRouter.js`, `src/tests/adminSeoOverview.test.js` (new)
+  - **Frontend (`zunmi-ai-frontend`):** `src/services/apiClient.ts`, `src/pages/admin/AdminSEOMarketingPage.tsx`
+- **Tests Performed & Actual Results:**
+  - **`node --test src/tests/adminSeoOverview.test.js`:** `5/5` passed (`0` failed, `0` skipped, exit code `0`).
+  - **Frontend `npx tsc --noEmit` & `npm run build`:** Executed via `task-1535`.
+- **Remaining Blockers:** Live Chrome browser QA pending (`DevToolsActivePort` unavailable).
+
 <!-- APPEND NEW DAILY ENTRIES BELOW THIS LINE USING THIS FORMAT:
 ### Day N — YYYY-MM-DD
 - **Date:** YYYY-MM-DD
@@ -153,6 +220,10 @@
 | 2026-12-08 | `TASK-014` | `npx tsc --noEmit` & `npm run build` (`zunmi-ai-frontend`) | Both pass (`0` errors, `2606` modules built) | Chrome DevTools MCP browser E2E `BLOCKED` (`DevToolsActivePort` missing) |
 | 2026-12-08 | `TASK-015` | `node --test` (5 suites incl. `superAdminPlansCrud.test.js`) + `tsc --noEmit` + `npm run build` | `39/39` backend tests pass (`0` fail); `tsc` & `vite build` pass (`0` errors) | Chrome browser E2E `BLOCKED` (`DevToolsActivePort` missing) |
 | 2026-12-08 | `TASK-016` | `node --test` (6 suites incl. `superAdminAuditLogs.test.js`) + `tsc --noEmit` + `npm run build` | `47/47` backend tests pass (`0` fail); `tsc` & `vite build` pass (`0` errors) | Chrome browser E2E `BLOCKED` (`DevToolsActivePort` missing) |
+| 2026-12-08 | `TASK-018` | `node --test` (7 suites incl. `adminLibraryMetrics.test.js`) + `tsc --noEmit` + `npm run build` | `52/52` backend tests pass (`0` fail); `tsc` & `vite build` pass (`0` errors) | Chrome browser E2E `BLOCKED` (`DevToolsActivePort` missing) |
+| 2026-12-08 | `TASK-038` | `node --test src/tests/crmTask038.test.js` + `tsc --noEmit` + `npm run build` | `3/3` backend tests pass (`0` fail); `tsc` & `vite build` pass (`0` errors) | Chrome browser E2E `BLOCKED` (`DevToolsActivePort` missing) |
+| 2026-12-08 | `TASK-045` | `node --test src/tests/adsTask045.test.js` + `SHOW CREATE TABLE ad_campaigns` + `tsc --noEmit` + `npm run build` | `3/3` backend tests pass; DB defaults `0`/`0.00` verified | `TASK-004` remains ON HOLD; Chrome UI `BLOCKED` |
+| 2026-12-08 | `TASK-021` | `node --test src/tests/adminSeoOverview.test.js` + `tsc --noEmit` + `npm run build` | `5/5` backend tests pass (`0` fail) | Chrome UI `BLOCKED` |
 
 ---
 

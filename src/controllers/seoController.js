@@ -201,5 +201,57 @@ export class SeoController {
       return res.status(500).json({ success: false, error: err.message });
     }
   }
+
+  /**
+   * GET /api/admin/seo/overview
+   * Platform-wide Admin SEO statistics across seo_projects and seo_keywords.
+   */
+  static async adminOverview(req, res) {
+    try {
+      const pool = getPool();
+
+      const [[projRow]] = await pool.query('SELECT COUNT(*) AS totalProjects FROM seo_projects');
+      const [[kwAggRow]] = await pool.query(
+        `SELECT
+           COUNT(*) AS totalKeywords,
+           COALESCE(ROUND(AVG(difficulty_score), 1), 0) AS avgDifficulty,
+           COALESCE(SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) = 'published' THEN 1 ELSE 0 END), 0) AS publishedKeywords
+         FROM seo_keywords`
+      );
+      const [kwRows] = await pool.query(
+        `SELECT id, keyword, search_volume, difficulty, difficulty_score, cpc, intent, status, project_id, created_at
+         FROM seo_keywords
+         ORDER BY created_at DESC
+         LIMIT 100`
+      );
+
+      const keywords = (kwRows || []).map((r) => ({
+        id: r.id,
+        keyword: r.keyword,
+        searchVolume: r.search_volume,
+        difficulty: r.difficulty,
+        difficultyScore: r.difficulty_score,
+        cpc: r.cpc,
+        intent: r.intent,
+        status: r.status,
+        projectId: r.project_id,
+        createdAt: r.created_at
+      }));
+
+      return res.status(200).json({
+        success: true,
+        metrics: {
+          totalProjects: Number(projRow?.totalProjects || 0),
+          totalKeywords: Number(kwAggRow?.totalKeywords || 0),
+          avgDifficulty: Number(kwAggRow?.avgDifficulty || 0),
+          publishedKeywords: Number(kwAggRow?.publishedKeywords || 0)
+        },
+        keywords
+      });
+    } catch (err) {
+      console.error('[SeoController] adminOverview error:', err.message);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
 }
 

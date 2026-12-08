@@ -252,6 +252,7 @@ apiRouter.patch('/seo/keywords/:id', requireAuth, SeoController.updateKeyword);
 apiRouter.delete('/seo/keywords/:id', requireAuth, SeoController.deleteKeyword);
 apiRouter.get('/seo/projects', requireAuth, SeoController.listProjects);
 apiRouter.post('/seo/projects', requireAuth, SeoController.createProject);
+apiRouter.get('/admin/seo/overview', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminOverview);
 
 // 10. Ads Manager
 apiRouter.get('/ads/campaigns', requireAuth, AdsController.listCampaigns);

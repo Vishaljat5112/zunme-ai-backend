@@ -1474,8 +1474,8 @@ export class CrmService {
       SELECT 
         COUNT(*) as totalDeals,
         COALESCE(SUM(value), 0) as totalPipelineValue,
-        COUNT(CASE WHEN stage = 'CLOSED_WON' THEN 1 END) as wonDealsCount,
-        COALESCE(SUM(CASE WHEN stage = 'CLOSED_WON' THEN value ELSE 0 END), 0) as wonDealsValue
+        COUNT(CASE WHEN stage = 'WON' THEN 1 END) as wonDealsCount,
+        COALESCE(SUM(CASE WHEN stage = 'WON' THEN value ELSE 0 END), 0) as wonDealsValue
       FROM crm_deals
     `);
 
@@ -1610,7 +1610,7 @@ export class CrmService {
           status: l.status,
           bant: {
             budget: score >= 70 ? 'Adequate / High Value' : 'Under Assessment',
-            authority: (l.role || '').toLowerCase().includes('ceo') || (l.role || '').toLowerCase().includes('director') || (l.role || '').toLowerCase().includes('vp') || (l.role || '').toLowerCase().includes('founder') ? 'Key Decision-Maker' : 'Influencer / Champion',
+            authority: (l.jobTitle || '').toLowerCase().includes('ceo') || (l.jobTitle || '').toLowerCase().includes('director') || (l.jobTitle || '').toLowerCase().includes('vp') || (l.jobTitle || '').toLowerCase().includes('founder') ? 'Key Decision-Maker' : 'Influencer / Champion',
             need: score >= 60 ? 'Identified Pain Points' : 'Discovery Required',
             timeline: score >= 80 ? 'Immediate (< 30 days)' : 'Medium Term (30-90 days)'
           }

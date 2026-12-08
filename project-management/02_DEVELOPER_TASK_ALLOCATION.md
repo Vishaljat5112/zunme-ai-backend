@@ -68,7 +68,7 @@
    Fix `'CLOSED_WON'` → `'WON'` and `l.role` → `l.jobTitle` in `crmService.js`; remove N+1 `getCrmProjectById` calls.
 6. **`TASK-045` — Remove Fake Ads SQL Defaults & ROAS/CPA Fallbacks** *(EASY | 1.0d | Dep: `TASK-004`)*  
    Reset `ad_campaigns` defaults (`48200`/`1840`/`840.50`) to `0` and remove hardcoded `4.2x`/`$2.14` fallbacks.
-7. **`TASK-020` — Replace Mock Admin System Integrations** *(MEDIUM | 2.0d | Dep: None)*  
+7. **`TASK-020` — Replace Mock Admin System Integrations  n** *(MEDIUM | 2.0d | Dep: None)*  
    Replace `INITIAL_INTEGRATIONS`, fake toast pings, and local toggles in `AdminIntegrationsPage.tsx` with real API/DB state.
 8. **`TASK-021` — Fix Admin SEO Scope & Hardcoded KPI** *(MEDIUM | 2.0d | Dep: None)*  
    Add platform-wide admin SEO endpoint and replace hardcoded `4` KPI in `AdminSEOMarketingPage.tsx`.

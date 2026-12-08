@@ -254,9 +254,9 @@ CREATE TABLE IF NOT EXISTS ad_campaigns (
   budget_type VARCHAR(32) DEFAULT 'DAILY',
   start_date VARCHAR(64) DEFAULT '2026-10-01',
   end_date VARCHAR(64) NULL,
-  impressions INT DEFAULT 48200,
-  clicks INT DEFAULT 1840,
-  spend DECIMAL(10,2) DEFAULT 840.50,
+  impressions INT DEFAULT 0,
+  clicks INT DEFAULT 0,
+  spend DECIMAL(10,2) DEFAULT 0.00,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_ad_user (user_id),
   INDEX idx_ad_status (status)
