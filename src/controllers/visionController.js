@@ -1,6 +1,6 @@
 import fs from 'fs/promises';
 import { config } from '../config/index.js';
-import { getPool } from '../db/pool.js';
+import { AttachmentService } from '../services/attachmentService.js';
 
 export class VisionController {
   /**
@@ -9,6 +9,13 @@ export class VisionController {
    */
   static async analyzeImage(req, res, next) {
     try {
+      if (!req.user || req.user.isGuest || !req.user.id) {
+        return res.status(401).json({
+          success: false,
+          error: 'Authentication required to analyze images.'
+        });
+      }
+
       const { prompt = 'Describe this image in detail. Identify the main subject, visible text, and key details.', attachmentId } = req.body;
       const visionModel = process.env.OLLAMA_VISION_MODEL || 'qwen2.5vl:3b';
       let imageBase64 = null;
@@ -20,12 +27,15 @@ export class VisionController {
       } else if (req.body.imageBase64) {
         imageBase64 = req.body.imageBase64.replace(/^data:image\/[a-z]+;base64,/, '');
       } else if (attachmentId) {
-        const pool = getPool();
-        const [rows] = await pool.query('SELECT * FROM attachments WHERE id = ?', [attachmentId]);
-        if (rows.length > 0 && rows[0].storage_path) {
-          const fileBuffer = await fs.readFile(rows[0].storage_path);
-          imageBase64 = fileBuffer.toString('base64');
+        const attachment = await AttachmentService.getAttachmentById(attachmentId, req.user.id);
+        if (!attachment || !attachment.storage_path) {
+          return res.status(404).json({
+            success: false,
+            error: 'Attachment not found or unauthorized.'
+          });
         }
+        const fileBuffer = await fs.readFile(attachment.storage_path);
+        imageBase64 = fileBuffer.toString('base64');
       }
 
       if (!imageBase64) {

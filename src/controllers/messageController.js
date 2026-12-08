@@ -14,6 +14,14 @@ import { crmRagService } from '../ai/rag/crmRagService.js';
 import { CrmQuestionClassifier } from '../ai/rag/crmQuestionClassifier.js';
 import { CrmAnswerService } from '../ai/rag/crmAnswerService.js';
 import { OrchestratorService } from '../ai/orchestrator/orchestratorService.js';
+import {
+  getAiGatewayLimits,
+  enforceAiRateLimit,
+  validateChatMessageInput,
+  createTimeoutAbortScope,
+  classifyAiGatewayError,
+  AiGatewayGuardError
+} from '../services/ai/aiRequestGuard.js';
 
 /**
  * Dispatches AI generation.
@@ -82,16 +90,29 @@ async function dispatchAiGeneration({
 export class MessageController {
   static async sendMessage(req, res, next) {
     const { conversationId } = req.params;
-    const { content, model, stream = false, attachmentIds = [], webSearch = false, history = [] } = req.body;
+    const { content, model, stream = false, attachmentIds = [], webSearch = false, history = [] } = req.body || {};
 
-    if (!content || !content.trim()) {
-      return res.status(400).json({ success: false, error: 'Message content is required' });
+    const limits = getAiGatewayLimits();
+    try {
+      validateChatMessageInput(req.body, limits, { requireContent: true });
+      enforceAiRateLimit(req, limits);
+    } catch (guardErr) {
+      const normalized = classifyAiGatewayError(guardErr);
+      if (normalized.statusCode === 429 && normalized.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(normalized.retryAfterSeconds));
+      }
+      return res.status(normalized.statusCode).json({
+        success: false,
+        error: normalized.message,
+        code: normalized.code
+      });
     }
 
     const isGuest = Boolean(req.user?.isGuest);
     const pool = getPool();
     const defaultModel = config.ai.ollamaDefaultModel || 'gemma3:4b';
     const effectiveModel = model || defaultModel;
+    let scope = null;
 
     try {
       let userMessage = null;
@@ -242,18 +263,15 @@ export class MessageController {
         });
       }
 
-      // 5. Generate unique Job ID and setup abort handler (listen on response close for client disconnect)
+      // 5. Generate unique Job ID and setup server timeout + client-disconnect abort handler
       const jobId = `job_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const abortController = new AbortController();
-
-      res.on('close', () => {
-        if (!res.writableEnded) {
-          abortController.abort();
-          if (isBullMQActive()) {
-            AiStreamBridge.publishAbort(jobId);
-          }
+      scope = createTimeoutAbortScope({ res, timeoutMs: limits.timeoutMs });
+      const onDisconnect = () => {
+        if (isBullMQActive()) {
+          AiStreamBridge.publishAbort(jobId);
         }
-      });
+      };
+      scope.signal.addEventListener('abort', onDisconnect, { once: true });
 
       // Handle streaming SSE
       if (stream) {
@@ -283,7 +301,7 @@ export class MessageController {
               accumulatedContent += chunk;
               res.write(`event: chunk\ndata: ${JSON.stringify({ delta: chunk })}\n\n`);
             },
-            signal: abortController.signal
+            signal: scope.signal
           });
 
           // Save completed assistant message (only if NOT guest)
@@ -313,17 +331,22 @@ export class MessageController {
           res.end();
         } catch (genErr) {
           console.error('[AI Generation Error]', genErr.message);
+          const normalized = classifyAiGatewayError(genErr, scope);
+          const wasCancelled = scope.wasClientAborted() && !scope.didTimeout();
 
-          if (!isGuest && abortController.signal.aborted) {
+          if (!isGuest && scope.signal.aborted) {
             await pool.query('UPDATE messages SET status = ? WHERE id = ?', ['cancelled', userMessage.id]);
           }
 
           let failedMessage = null;
+          const failureText = wasCancelled
+            ? 'Generation was stopped by user.'
+            : normalized.message;
           if (!isGuest) {
             failedMessage = await MessageService.saveAssistantMessage({
               conversationId,
-              content: abortController.signal.aborted ? 'Generation was stopped by user.' : `Error: ${genErr.message}`,
-              status: abortController.signal.aborted ? 'cancelled' : 'failed',
+              content: failureText,
+              status: wasCancelled ? 'cancelled' : 'failed',
               model: effectiveModel
             });
           } else {
@@ -331,20 +354,23 @@ export class MessageController {
               id: `guest_failed_${Date.now()}`,
               conversation_id: conversationId,
               role: 'assistant',
-              content: abortController.signal.aborted ? 'Generation was stopped by user.' : `Error: ${genErr.message}`,
-              status: abortController.signal.aborted ? 'cancelled' : 'failed',
+              content: failureText,
+              status: wasCancelled ? 'cancelled' : 'failed',
               model: effectiveModel,
               isGuest: true
             };
           }
 
-          res.write(
-            `event: error\ndata: ${JSON.stringify({
-              error: genErr.message,
-              message: failedMessage
-            })}\n\n`
-          );
-          res.end();
+          if (!res.writableEnded) {
+            res.write(
+              `event: error\ndata: ${JSON.stringify({
+                error: normalized.message,
+                code: normalized.code,
+                message: failedMessage
+              })}\n\n`
+            );
+            res.end();
+          }
         }
       } else {
         // Non-streaming standard response
@@ -359,7 +385,7 @@ export class MessageController {
             userMemories,
             webSearch: Boolean(webSearch),
             stream: false,
-            signal: abortController.signal
+            signal: scope.signal
           });
 
           let assistantMessage = null;
@@ -391,15 +417,23 @@ export class MessageController {
           });
         } catch (genErr) {
           console.error('[AI Generation Error]', genErr.message);
-          res.status(502).json({
+          const normalized = classifyAiGatewayError(genErr, scope);
+          if (res.writableEnded) return;
+          if (normalized.statusCode === 499) {
+            return res.status(499).end();
+          }
+          res.status(normalized.statusCode).json({
             success: false,
-            error: genErr.message,
+            error: normalized.message,
+            code: normalized.code,
             userMessage
           });
         }
       }
     } catch (err) {
       next(err);
+    } finally {
+      scope?.cleanup();
     }
   }
 
@@ -432,7 +466,25 @@ export class MessageController {
 
   static async regenerateMessage(req, res, next) {
     const { conversationId } = req.params;
-    const { model, history = [] } = req.body;
+    const { model, history = [] } = req.body || {};
+    const limits = getAiGatewayLimits();
+    let scope = null;
+
+    try {
+      validateChatMessageInput(req.body, limits, { requireContent: false });
+      enforceAiRateLimit(req, limits);
+    } catch (guardErr) {
+      const normalized = classifyAiGatewayError(guardErr);
+      if (normalized.statusCode === 429 && normalized.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(normalized.retryAfterSeconds));
+      }
+      return res.status(normalized.statusCode).json({
+        success: false,
+        error: normalized.message,
+        code: normalized.code
+      });
+    }
+
     const isGuest = Boolean(req.user?.isGuest);
 
     try {
@@ -484,6 +536,7 @@ export class MessageController {
       }
 
       const jobId = `regen_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      scope = createTimeoutAbortScope({ res, timeoutMs: limits.timeoutMs });
 
       const aiResult = await dispatchAiGeneration({
         jobId,
@@ -494,7 +547,8 @@ export class MessageController {
         attachments: [],
         userMemories,
         webSearch: false,
-        stream: false
+        stream: false,
+        signal: scope.signal
       });
 
       let assistantMessage = null;
@@ -519,12 +573,33 @@ export class MessageController {
         };
       }
 
-      res.json({
-        success: true,
-        assistantMessage
-      });
+      if (!res.writableEnded) {
+        res.json({
+          success: true,
+          assistantMessage
+        });
+      }
     } catch (err) {
-      next(err);
+      if (res.writableEnded) return;
+      if (err instanceof AiGatewayGuardError || scope?.didTimeout() || scope?.wasClientAborted() || err?.name === 'AbortError') {
+        const normalized = classifyAiGatewayError(err, scope);
+        if (normalized.statusCode === 499) {
+          return res.status(499).end();
+        }
+        return res.status(normalized.statusCode).json({
+          success: false,
+          error: normalized.message,
+          code: normalized.code
+        });
+      }
+      console.error('[AI Regenerate Error]', err.message);
+      return res.status(502).json({
+        success: false,
+        error: 'AI provider request failed. Please retry.',
+        code: 'AI_UPSTREAM_ERROR'
+      });
+    } finally {
+      scope?.cleanup();
     }
   }
 }

@@ -1,14 +1,25 @@
 import { getPool } from '../db/pool.js';
 import crypto from 'crypto';
 
+function requireAuthenticatedUserId(req, res) {
+  const rawId = req.user?.id;
+  const userId = typeof rawId === 'string' ? rawId.trim() : '';
+  if (!req.user || req.user.isGuest === true || !userId) {
+    res.status(401).json({ success: false, error: 'Authentication required.' });
+    return null;
+  }
+  return userId;
+}
+
 export class AdsController {
   /**
    * GET /api/ads/campaigns
    */
   static async listCampaigns(req, res) {
     try {
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
       const pool = getPool();
-      const userId = req.user?.id || 'usr_creator';
       const [rows] = await pool.query(
         'SELECT * FROM ad_campaigns WHERE user_id = ? ORDER BY created_at DESC',
         [userId]
@@ -25,8 +36,9 @@ export class AdsController {
    */
   static async createCampaign(req, res) {
     try {
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
       const pool = getPool();
-      const userId = req.user?.id || 'usr_creator';
       const { name, objective, budgetAmount, budgetType, startDate } = req.body;
 
       if (!name) {
@@ -54,8 +66,9 @@ export class AdsController {
    */
   static async getCampaign(req, res) {
     try {
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
       const pool = getPool();
-      const userId = req.user?.id;
       const { id } = req.params;
       const [rows] = await pool.query('SELECT * FROM ad_campaigns WHERE id = ? AND user_id = ?', [id, userId]);
       if (rows.length === 0) {
@@ -73,8 +86,9 @@ export class AdsController {
    */
   static async updateCampaign(req, res) {
     try {
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
       const pool = getPool();
-      const userId = req.user?.id;
       const { id } = req.params;
       const { name, status, budgetAmount } = req.body;
 
@@ -102,8 +116,9 @@ export class AdsController {
    */
   static async deleteCampaign(req, res) {
     try {
+      const userId = requireAuthenticatedUserId(req, res);
+      if (!userId) return;
       const pool = getPool();
-      const userId = req.user?.id;
       const { id } = req.params;
       const [result] = await pool.query('DELETE FROM ad_campaigns WHERE id = ? AND user_id = ?', [id, userId]);
       if (result.affectedRows === 0) {

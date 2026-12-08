@@ -14,17 +14,22 @@ export function errorHandler(err, req, res, next) {
     ));
 
   const statusCode = isUploadValidationError ? 400 : (err.status || err.statusCode || 500);
-  const message = err.message || 'An unexpected internal error occurred';
+  const isDev = (process.env.NODE_ENV || config.env || 'development').toLowerCase() === 'development';
 
   if (statusCode >= 500) {
-    console.error('[Error]', err);
+    console.error('[Error]', err?.message || err);
   }
+
+  const safeMessage =
+    statusCode >= 500 && !isDev
+      ? 'An unexpected internal error occurred.'
+      : (err.message || 'An unexpected internal error occurred.');
 
   res.status(statusCode).json({
     success: false,
-    error: message,
+    error: safeMessage,
     code: err.code || (isUploadValidationError ? 'INVALID_FILE_UPLOAD' : 'SERVER_ERROR'),
-    ...(config.env === 'development' && statusCode >= 500 && { stack: err.stack })
+    ...(isDev && statusCode >= 500 && { stack: err.stack })
   });
 }
 

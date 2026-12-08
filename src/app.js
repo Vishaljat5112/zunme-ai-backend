@@ -1,20 +1,40 @@
 import express from 'express';
 import cors from 'cors';
-import { config } from './config/index.js';
+import { config, getCorsAllowedOrigins, normalizeOrigin } from './config/index.js';
 import { apiRouter } from './routes/apiRouter.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { observabilityMiddleware } from './middleware/observabilityMiddleware.js';
+import { securityHeadersMiddleware, globalApiRateLimiter } from './middleware/securityMiddleware.js';
 
 export function createApp() {
   const app = express();
+  app.disable('x-powered-by');
 
-  // Observability & Request Correlation
+  // Security Headers & Observability
+  app.use(securityHeadersMiddleware);
   app.use(observabilityMiddleware);
 
-  // CORS configuration (Supporting internal Chatbot UI and external Software Integrations)
+  // CORS configuration (Strict environment-based allowlist)
+  app.use((req, res, next) => {
+    res.vary('Origin');
+    next();
+  });
   app.use(
     cors({
-      origin: true,
+      origin(requestOrigin, callback) {
+        if (!requestOrigin) {
+          return callback(null, true);
+        }
+        const normalized = normalizeOrigin(requestOrigin);
+        if (!normalized) {
+          return callback(null, false);
+        }
+        const allowedOrigins = new Set(getCorsAllowedOrigins());
+        if (allowedOrigins.has(normalized)) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
       allowedHeaders: [
         'Content-Type',
@@ -52,8 +72,8 @@ export function createApp() {
     });
   }
 
-  // Mount API router
-  app.use('/api', apiRouter);
+  // Mount API router with global rate limiter
+  app.use('/api', globalApiRateLimiter, apiRouter);
 
   // 404 Handler for API routes
   app.use('/api', (req, res) => {
