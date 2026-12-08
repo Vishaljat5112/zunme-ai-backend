@@ -10,12 +10,19 @@ export class WarehouseController {
     try {
       const pool = getPool();
       const userRole = (req.user?.role || 'USER').toUpperCase();
+      const isPrivilegedAdmin =
+        Boolean(req.user) &&
+        !req.user.isGuest &&
+        (userRole === 'ADMIN' || userRole === 'SUPER_ADMIN');
       const { category, search, includeAll } = req.query;
 
       let query = 'SELECT * FROM warehouse_templates WHERE 1=1';
       const params = [];
 
-      if (!includeAll && userRole !== 'ADMIN' && userRole !== 'SUPER_ADMIN') {
+      const adminRequestedApprovedOnly =
+        isPrivilegedAdmin && String(includeAll || '').trim().toLowerCase() === 'false';
+
+      if (!isPrivilegedAdmin || adminRequestedApprovedOnly) {
         query += " AND moderation_status = 'APPROVED'";
       }
 

@@ -1,31 +1,38 @@
-import { getAiProvider } from '../services/ai/index.js';
+import { resolveAiProvider } from '../services/ai/index.js';
 import { getPool } from '../db/pool.js';
+import {
+  getAiGatewayLimits,
+  enforceAiRateLimit,
+  validateAiGenerateInput,
+  createTimeoutAbortScope,
+  classifyAiGatewayError
+} from '../services/ai/aiRequestGuard.js';
 
 export class AiGenerateController {
   /**
    * Unified AI Generation Endpoint: POST /api/ai/generate
    * Generates dynamic content, code, custom agent outputs, SEO blueprints, or spreadsheet analytics
-   * powered by xAI Grok / active AI provider.
+   * powered by active/resolved AI provider.
    */
   static async generate(req, res, next) {
+    let scope = null;
     try {
+      const limits = getAiGatewayLimits();
       const {
         prompt,
-        systemPrompt = 'You are Zunme AI, an expert agentic intelligence system.',
+        systemPrompt,
         model,
-        temperature = 0.7,
-        maxTokens = 2048,
-        webSearch = false
-      } = req.body;
+        temperature,
+        maxTokens,
+        webSearch
+      } = validateAiGenerateInput(req.body, limits);
 
-      if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
-        return res.status(400).json({ success: false, error: 'A valid text prompt is required.' });
-      }
+      enforceAiRateLimit(req, limits);
 
       // Enforce EgoLytics BFOV Charts module availability if chart diagram generation is requested
-      const isChartContext = req.body.context === 'CHART' ||
-        req.body.templateKey === 'CHART' ||
-        (typeof systemPrompt === 'string' && systemPrompt.includes('EgoLytics BFOV Charts'));
+      const isChartContext = req.body?.context === 'CHART' ||
+        req.body?.templateKey === 'CHART' ||
+        systemPrompt.includes('EgoLytics BFOV Charts');
       if (isChartContext) {
         try {
           const pool = getPool();
@@ -47,9 +54,10 @@ export class AiGenerateController {
       }
 
       // Enforce CRM nErgy module availability if CRM AI generation is requested
-      const isCrmContext = req.body.context === 'CRM' ||
-        req.body.templateKey === 'CRM' ||
-        (typeof systemPrompt === 'string' && (systemPrompt.includes('CRM nErgy') || systemPrompt.includes('CRM Copilot')));
+      const isCrmContext = req.body?.context === 'CRM' ||
+        req.body?.templateKey === 'CRM' ||
+        systemPrompt.includes('CRM nErgy') ||
+        systemPrompt.includes('CRM Copilot');
       if (isCrmContext) {
         try {
           const pool = getPool();
@@ -70,18 +78,25 @@ export class AiGenerateController {
         }
       }
 
-      const provider = getAiProvider();
+      const provider = resolveAiProvider(model);
       const messages = [
         { role: 'system', content: systemPrompt },
-        { role: 'user', content: prompt.trim() }
+        { role: 'user', content: prompt }
       ];
+
+      scope = createTimeoutAbortScope({ res, timeoutMs: limits.timeoutMs });
 
       const rawResponse = await provider.generateResponse({
         model,
         messages,
         webSearch,
-        stream: false
+        stream: false,
+        temperature,
+        maxTokens,
+        signal: scope.signal
       });
+
+      if (res.writableEnded) return;
 
       const content = typeof rawResponse === 'string' ? rawResponse : (rawResponse?.content || '');
       const wordCount = content.trim().split(/\s+/).filter(Boolean).length;
@@ -90,15 +105,28 @@ export class AiGenerateController {
         success: true,
         content,
         wordCount,
-        model: model || provider.name,
+        model: rawResponse?.model || model || provider.name,
         timestamp: new Date().toISOString()
       });
     } catch (err) {
-      console.error('[AiGenerateController] Error generating content:', err);
-      return res.status(500).json({
+      if (res.writableEnded) return;
+      const normalized = classifyAiGatewayError(err, scope);
+      if (normalized.statusCode === 499) {
+        return res.status(499).end();
+      }
+      if (normalized.statusCode === 429 && normalized.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(normalized.retryAfterSeconds));
+      }
+      if (normalized.statusCode >= 500) {
+        console.error('[AiGenerateController] Error generating content:', err.message);
+      }
+      return res.status(normalized.statusCode).json({
         success: false,
-        error: err.message || 'Internal AI generation failure.'
+        error: normalized.message,
+        code: normalized.code
       });
+    } finally {
+      scope?.cleanup();
     }
   }
 }

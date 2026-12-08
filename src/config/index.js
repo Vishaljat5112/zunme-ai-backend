@@ -24,12 +24,53 @@ function parseDatabaseUrl(rawUrl) {
   }
 }
 
+const DEV_CORS_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:4173',
+  'http://127.0.0.1:4173'
+];
+
+export function normalizeOrigin(rawOrigin) {
+  if (typeof rawOrigin !== 'string') return '';
+  const trimmed = rawOrigin.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed === '*') return '';
+  return trimmed;
+}
+
+export function getCorsAllowedOrigins(env = process.env) {
+  const nodeEnv = (env.NODE_ENV || 'development').trim().toLowerCase();
+  const isProd = nodeEnv === 'production';
+  const origins = new Set();
+
+  const frontendUrl = normalizeOrigin(env.FRONTEND_URL);
+  if (frontendUrl) {
+    origins.add(frontendUrl);
+  }
+
+  if (typeof env.CORS_ALLOWED_ORIGINS === 'string' && env.CORS_ALLOWED_ORIGINS.trim()) {
+    for (const part of env.CORS_ALLOWED_ORIGINS.split(',')) {
+      const normalized = normalizeOrigin(part);
+      if (normalized) origins.add(normalized);
+    }
+  }
+
+  if (!isProd) {
+    for (const devOrigin of DEV_CORS_ORIGINS) {
+      origins.add(devOrigin);
+    }
+  }
+
+  return Array.from(origins);
+}
+
 const dbUrlConfig = parseDatabaseUrl(process.env.DATABASE_URL || process.env.MYSQL_URL);
 
 export const config = {
   env: process.env.NODE_ENV || 'development',
   port: parseInt(process.env.PORT || '5000', 10),
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
+  corsAllowedOrigins: getCorsAllowedOrigins(process.env),
   auth: {
     jwtSecret: process.env.JWT_SECRET ? process.env.JWT_SECRET.trim() : '',
     enableDemoPersonaLogin: process.env.ENABLE_DEMO_PERSONA_LOGIN === 'true'
