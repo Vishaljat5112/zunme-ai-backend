@@ -134,7 +134,17 @@ export class SupportController {
   static async adminListTickets(req, res) {
     try {
       const pool = getPool();
-      const { status, category, search } = req.query;
+      const { status, priority, category, search } = req.query;
+
+      const ALLOWED_STATUSES = ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'];
+      const ALLOWED_PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'];
+
+      if (status && status !== 'ALL' && !ALLOWED_STATUSES.includes(String(status))) {
+        return res.status(400).json({ success: false, error: 'Invalid status filter.' });
+      }
+      if (priority && priority !== 'ALL' && !ALLOWED_PRIORITIES.includes(String(priority))) {
+        return res.status(400).json({ success: false, error: 'Invalid priority filter.' });
+      }
 
       let query = 'SELECT * FROM support_tickets WHERE 1=1';
       const params = [];
@@ -144,15 +154,20 @@ export class SupportController {
         params.push(status);
       }
 
+      if (priority && priority !== 'ALL') {
+        query += ' AND priority = ?';
+        params.push(priority);
+      }
+
       if (category && category !== 'ALL') {
         query += ' AND category = ?';
         params.push(category);
       }
 
-      if (search && search.trim()) {
-        query += ' AND (subject LIKE ? OR message LIKE ? OR user_email LIKE ? OR user_name LIKE ?)';
-        const wild = `%${search.trim()}%`;
-        params.push(wild, wild, wild, wild);
+      if (search && String(search).trim()) {
+        query += ' AND (id LIKE ? OR subject LIKE ? OR message LIKE ? OR user_email LIKE ? OR user_name LIKE ?)';
+        const wild = `%${String(search).trim()}%`;
+        params.push(wild, wild, wild, wild, wild);
       }
 
       query += ' ORDER BY created_at DESC';
@@ -168,17 +183,58 @@ export class SupportController {
     try {
       const pool = getPool();
       const { id } = req.params;
-      const { status, priority } = req.body;
+      const { status, priority } = req.body || {};
+
+      const ALLOWED_STATUSES = ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'];
+      const ALLOWED_PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'];
+
+      if (!id || typeof id !== 'string') {
+        return res.status(400).json({ success: false, error: 'Invalid ticket ID.' });
+      }
+      if (status === undefined && priority === undefined) {
+        return res.status(400).json({ success: false, error: 'At least status or priority is required.' });
+      }
+      if (status !== undefined && !ALLOWED_STATUSES.includes(status)) {
+        return res.status(400).json({ success: false, error: `Invalid status. Allowed: ${ALLOWED_STATUSES.join(', ')}` });
+      }
+      if (priority !== undefined && !ALLOWED_PRIORITIES.includes(priority)) {
+        return res.status(400).json({ success: false, error: `Invalid priority. Allowed: ${ALLOWED_PRIORITIES.join(', ')}` });
+      }
+
+      const [existingRows] = await pool.query(
+        'SELECT id, status, priority FROM support_tickets WHERE id = ? LIMIT 1',
+        [id]
+      );
+      if (!existingRows || existingRows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Support ticket not found.' });
+      }
+      const prev = existingRows[0];
 
       await pool.query(
         `UPDATE support_tickets
          SET status = COALESCE(?, status),
              priority = COALESCE(?, priority)
          WHERE id = ?`,
-        [status, priority, id]
+        [status ?? null, priority ?? null, id]
       );
 
-      return res.status(200).json({ success: true, id, status, priority });
+      const nextStatus = status ?? prev.status;
+      const nextPriority = priority ?? prev.priority;
+
+      if (status !== undefined && status !== prev.status) {
+        const auditId = `aud_${crypto.randomBytes(8).toString('hex')}`;
+        const actor = String(req.user?.email || req.user?.id || 'admin').slice(0, 128);
+        const role = String(req.user?.role || 'ADMIN').slice(0, 64);
+        const resource = `support_ticket:${id} (${prev.status} -> ${nextStatus})`.slice(0, 255);
+        const ipAddress = String(req.ip || '127.0.0.1').slice(0, 64);
+        await pool.query(
+          `INSERT INTO settings_audit_logs (id, actor, role, action, resource, ip_address, status)
+           VALUES (?, ?, ?, 'SUPPORT_TICKET_STATUS_UPDATED', ?, ?, 'SUCCESS')`,
+          [auditId, actor, role, resource, ipAddress]
+        );
+      }
+
+      return res.status(200).json({ success: true, id, status: nextStatus, priority: nextPriority });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
     }

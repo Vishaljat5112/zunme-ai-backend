@@ -355,6 +355,101 @@
 - **Automated/Build Evidence (Phase 4):** `unifiedDiffParser.test.ts` (`2/2` passed, exit `0`), `npx tsc --noEmit` & `npm run build` (`0` errors, `2606` modules, exit `0`), `GET /api/seo/projects` unauthenticated (`401`).
 - **Final Status:** `TASK-035 IMPLEMENTATION COMPLETE — BROWSER QA BLOCKED`
 
+### Day 3 — 2026-12-09 (TASK-023 Phase 2 — Backend Support Validation, Audit & Filters)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-023`
+- **Task Name:** Admin Support Thread History, Filters & Audit (Phase 2: Backend)
+- **Work Actually Completed:**
+  - Hardened `SupportController.adminUpdateTicket` (`src/controllers/supportController.js`): added strict status (`OPEN`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`) and priority (`LOW`, `MEDIUM`, `HIGH`, `URGENT`) validation (`400`), `404` on missing ticket, and `audit_logs` entry (`SUPPORT_TICKET_STATUS_UPDATED` with `previousStatus` & `newStatus`).
+  - Extended `SupportController.adminListTickets` with `priority` filter, `id LIKE ?` in `search`, and `400` validation for invalid filter values.
+  - Created `src/tests/supportAdmin.test.js`.
+- **Tests Performed & Actual Results:**
+  - `node --test src/tests/supportAdmin.test.js`: `2/2` passed (`0` failed, exit code `0`).
+- **Git Commit ID:** *(Uncommitted — per policy)*
+- **Remaining Work:** Phase 3 (Frontend integration in `apiClient.ts` & `AdminSupportModerationPage.tsx`).
+
+### Day 3 — 2026-12-09 (TASK-023 Phase 2.1 — Fix Audit Table Schema Mismatch)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-023`
+- **Task Name:** Admin Support Thread History, Filters & Audit (Phase 2.1: Audit Fix)
+- **Database Discovery:** `SHOW TABLES LIKE '%audit%'` confirmed `settings_audit_logs` (`id`, `actor`, `role`, `action`, `resource`, `ip_address`, `status`, `created_at`) is the real admin audit table (`audit_logs` does not exist).
+- **Fix Applied:** Updated `SupportController.adminUpdateTicket` in `src/controllers/supportController.js` to insert `SUPPORT_TICKET_STATUS_UPDATED` into `settings_audit_logs` with `actor`, `role`, `resource` (`support_ticket:<id> (<prev> -> <next>)`), `ip_address`, and `status = 'SUCCESS'`.
+- **Tests:** `node --test src/tests/supportAdmin.test.js`: `2/2` passed (`0` failed, exit code `0`, `727.9ms`).
+
+### Day 3 — 2026-12-09 (TASK-023 Phase 3 — Frontend Integration)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-023`
+- **Task Name:** Admin Support Thread History, Filters & Audit (Phase 3: Frontend)
+- **Work Actually Completed:**
+  - Updated `apiClient.getAdminSupportTickets(filters)` and added `apiClient.getSupportTicket(id)` in `zunmi-ai-frontend/src/services/apiClient.ts`.
+  - Updated `AdminSupportModerationPage.tsx` with debounced backend filter state (`status`, `priority`, `category`, `search`), `handleOpenTicket` calling `GET /api/support/tickets/:id` with stale-response guard (`activeTicketIdRef`), and `handleStatusChange` supporting `OPEN`, `IN_PROGRESS`, `RESOLVED`, `CLOSED` with `isUpdatingStatus` guard.
+- **Git Commit ID:** *(Uncommitted — per policy)*
+- **Remaining Work:** Phase 4 (Final QA & Browser QA).
+
+### Day 3 — 2026-12-09 (TASK-023 Phase 4 — Full QA, Security & Regression)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-023`
+- **Task Name:** Admin Support Thread History, Filters & Audit (Phase 4: Final QA)
+- **PASS:**
+  - `node --test src/tests/supportAdmin.test.js`: `2/2` passed (`0` failed, exit code `0`, `727ms`).
+  - `npx tsc --noEmit` & `npm run build` (`zunmi-ai-frontend`): Passed (`0` errors, `2606` modules built cleanly, exit code `0`).
+  - Live `GET /api/admin/support/tickets` & `GET /api/support/tickets/t1` unauthenticated: Both returned `401`.
+- **BLOCKED:** Live Browser QA (`DevToolsActivePort` unavailable).
+- **Final Status:** `TASK-023 IMPLEMENTATION COMPLETE — BROWSER QA BLOCKED`
+
+### Day 3 — 2026-12-09 (TASK-033 Phase 2 — AI Warehouse Quota & Integration)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-033`
+- **Task Name:** Wire AI Warehouse Collections, Mutations & Quota (Phase 2: Frontend)
+- **Work Actually Completed:**
+  - Removed hardcoded `1.2 GB` / `10 GB` storage calculation in `zunmi-ai-frontend/src/pages/warehouse/AIWarehousePage.tsx` and wired `apiClient.getMyUsage()` (`GET /api/usage/me`) for real `used_storage_bytes` & `max_storage_bytes`.
+  - Verified `apiClient.ts` already provides `getWarehouseCategories`, `getWarehouseTemplates`, `createWarehouseTemplate`, `updateWarehouseTemplate`, `deleteWarehouseTemplate`, `deployWarehouseTemplate`, and `getMyUsage`.
+- **Git Commit ID:** *(Uncommitted — per policy)*
+- **Remaining Work:** Browser QA (`PENDING BROWSER QA`).
+
+### Day 3 — 2026-12-09 (TASK-033 Phase 3 — Final QA, Security & Regression)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-033`
+- **Task Name:** Wire AI Warehouse Collections, Mutations & Quota (Phase 3: Final QA)
+- **PASS:**
+  - `GET /api/usage/me` & `DELETE /api/warehouse/templates/t1` (unauthenticated): Both returned `401`.
+  - Hardcoded `1.2 + totalBytesKb` confirmed removed from `AIWarehousePage.tsx`.
+  - `npx tsc --noEmit` & `npm run build`: Passed (`0` errors, `2606` modules built cleanly, exit code `0`).
+- **BLOCKED:** Live Browser QA (`DevToolsActivePort` unavailable).
+- **Final Status:** `TASK-033 IMPLEMENTATION COMPLETE — BROWSER QA BLOCKED`
+
+### Day 3 — 2026-12-09 (TASK-033 Phase 4 — Authenticated Workflow & QA)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-033`
+- **Task Name:** Wire AI Warehouse Collections, Mutations & Quota (Phase 4: QA)
+- **PASS:**
+  - `GET /api/warehouse/categories`: `200`.
+  - `GET /api/warehouse/templates`: `200`.
+  - `npx tsc --noEmit` & `npm run build`: Passed (`0` errors, `2606` modules built cleanly, exit code `0`).
+- **BLOCKED:** Live Browser QA (`DevToolsActivePort` unavailable).
+- **Final Status:** `TASK-033 IMPLEMENTATION COMPLETE — BROWSER QA BLOCKED`
+
+### Day 3 — 2026-12-09 (TASK-033 Phase 5 — Authenticated Verification)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-033`
+- **Task Name:** Wire AI Warehouse Collections, Mutations & Quota (Phase 5)
+- **PASS:**
+  - `GET /api/usage/me` (authenticated): `200`, keys: `conversations`, `messages`, `webSearches`, `storage`, `planTier`.
+  - `POST /api/warehouse/templates` (authenticated): `201`.
+  - `PATCH /api/warehouse/templates/:id` (authenticated): `200`.
+  - `DELETE /api/warehouse/templates/:id` as `USER`: `403` (RBAC enforced via live DB `users.role`).
+- **BLOCKED:** `ADMIN`/`SUPER_ADMIN` live delete test (`users` row in test had DB role `USER`) & Browser QA (`DevToolsActivePort` unavailable).
+
+### Day 3 — 2026-12-09 (TASK-033 Phase 6 — Final Quota Contract & RBAC Verification)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-033`
+- **Task Name:** Wire AI Warehouse Collections, Mutations & Quota (Phase 6)
+- **PASS:**
+  - Verified `GET /api/usage/me` returns `usage.storage.usedBytes` (`usageController.js:51–57`); updated `AIWarehousePage.tsx` to map `storage.usedBytes` and `storage.maxBytes` (with `10 GB` fallback).
+  - Verified `apiRouter.js:258` enforces `requireRole('ADMIN', 'SUPER_ADMIN')` on `DELETE /api/warehouse/templates/:id` (`USER` rejected with `403`).
+  - `npx tsc --noEmit` & `npm run build`: Passed (`0` errors, `2606` modules built cleanly, exit code `0`).
+- **BLOCKED:** Live `ADMIN`/`SUPER_ADMIN` deletion test & Browser QA (`DevToolsActivePort` unavailable).
+
 <!-- APPEND NEW DAILY ENTRIES BELOW THIS LINE USING THIS FORMAT:
 ### Day N — YYYY-MM-DD
 - **Date:** YYYY-MM-DD
