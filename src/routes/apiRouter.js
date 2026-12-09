@@ -38,6 +38,8 @@ import { KnowledgeController } from '../ai/knowledge-management/knowledgeControl
 import { SoftwareIntegrationController } from '../ai/software-integration/softwareIntegrationController.js';
 import { SoftwareIdentityAuth } from '../ai/software-integration/softwareIdentityAuth.js';
 import { upload } from '../middleware/uploadMiddleware.js';
+import { BrandController } from '../controllers/brandController.js';
+import { DesignController } from '../controllers/designController.js';
 import { authMiddleware, requireAuth, requireRole } from '../middleware/authMiddleware.js';
 
 export const apiRouter = Router();
@@ -253,6 +255,28 @@ apiRouter.delete('/seo/keywords/:id', requireAuth, SeoController.deleteKeyword);
 apiRouter.get('/seo/projects', requireAuth, SeoController.listProjects);
 apiRouter.post('/seo/projects', requireAuth, SeoController.createProject);
 apiRouter.get('/admin/seo/overview', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminOverview);
+
+// 10. Brand Identity & Creative Design Studio (19 Endpoints)
+apiRouter.get('/brands', requireAuth, BrandController.listBrands);
+apiRouter.post('/brands', requireAuth, BrandController.createBrand);
+apiRouter.get('/brands/assets', requireAuth, BrandController.listBrandAssets);
+apiRouter.post('/brands/assets', requireAuth, upload.single('file'), BrandController.createOrUploadBrandAsset);
+apiRouter.delete('/brands/assets/:assetId', requireAuth, BrandController.deleteBrandAsset);
+apiRouter.post('/brands/ai/suggestions', requireAuth, BrandController.generateAiSuggestions);
+apiRouter.get('/brands/:brandId', requireAuth, BrandController.getBrand);
+apiRouter.patch('/brands/:brandId', requireAuth, BrandController.updateBrand);
+apiRouter.delete('/brands/:brandId', requireAuth, BrandController.deleteBrand);
+
+apiRouter.get('/designs', requireAuth, DesignController.listDesigns);
+apiRouter.post('/designs', requireAuth, DesignController.createDesign);
+apiRouter.get('/designs/assets', requireAuth, DesignController.listDesignAssets);
+apiRouter.post('/designs/assets', requireAuth, upload.single('file'), DesignController.uploadDesignAsset);
+apiRouter.delete('/designs/assets/:assetId', requireAuth, DesignController.deleteDesignAsset);
+apiRouter.post('/designs/ai/copy', requireAuth, DesignController.generateAiCopy);
+apiRouter.get('/designs/:designId', requireAuth, DesignController.getDesign);
+apiRouter.patch('/designs/:designId', requireAuth, DesignController.updateDesign);
+apiRouter.post('/designs/:designId/duplicate', requireAuth, DesignController.duplicateDesign);
+apiRouter.delete('/designs/:designId', requireAuth, DesignController.deleteDesign);
 
 // 10. Ads Manager
 apiRouter.get('/ads/campaigns', requireAuth, AdsController.listCampaigns);
