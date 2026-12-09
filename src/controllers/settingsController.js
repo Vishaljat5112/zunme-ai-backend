@@ -1,5 +1,6 @@
 import { getPool } from '../db/pool.js';
 import crypto from 'crypto';
+import { PlatformSettingsService } from '../services/platformSettingsService.js';
 
 export class SettingsController {
   /**
@@ -21,6 +22,8 @@ export class SettingsController {
         } catch {}
         settingsMap[r.setting_key] = val;
       }
+
+      PlatformSettingsService.invalidateCache();
 
       return res.status(200).json({
         success: true,
@@ -70,6 +73,8 @@ export class SettingsController {
         ]
       );
 
+      PlatformSettingsService.invalidateCache();
+
       return res.status(200).json({
         success: true,
         message: 'Platform configuration updated successfully.',
@@ -97,6 +102,8 @@ export class SettingsController {
       }
       let val = rows[0].setting_value;
       try { val = JSON.parse(val); } catch {}
+      PlatformSettingsService.invalidateCache();
+
       return res.status(200).json({ success: true, key, value: val });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });

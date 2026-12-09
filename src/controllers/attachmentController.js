@@ -4,6 +4,7 @@ import { AttachmentService } from '../services/attachmentService.js';
 import { ConversationService } from '../services/conversationService.js';
 import { getPool } from '../db/pool.js';
 import { config } from '../config/index.js';
+import { QuotaService, QuotaExceededError } from '../services/quotaService.js';
 
 export class AttachmentController {
   static async uploadFiles(req, res, next) {
@@ -19,6 +20,20 @@ export class AttachmentController {
 
       if (!req.files || req.files.length === 0) {
         return res.status(400).json({ success: false, error: 'No files uploaded' });
+      }
+
+      const totalBytes = req.files.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+      if (totalBytes > 0) {
+        try {
+          await QuotaService.consumeQuota(req.user.id, 'storage', totalBytes, {
+            details: { conversationId, fileCount: req.files.length }
+          });
+        } catch (qErr) {
+          if (qErr instanceof QuotaExceededError) {
+            return res.status(429).json({ success: false, code: qErr.code, error: qErr.message, limit: qErr.limit, used: qErr.used, remaining: qErr.remaining });
+          }
+          throw qErr;
+        }
       }
 
       const pool = getPool();

@@ -5,8 +5,11 @@ import {
   enforceAiRateLimit,
   validateAiGenerateInput,
   createTimeoutAbortScope,
-  classifyAiGatewayError
+  classifyAiGatewayError,
+  applyStrictCitationGrounding
 } from '../services/ai/aiRequestGuard.js';
+import { PlatformSettingsService } from '../services/platformSettingsService.js';
+import { QuotaService, QuotaExceededError } from '../services/quotaService.js';
 
 export class AiGenerateController {
   /**
@@ -16,6 +19,8 @@ export class AiGenerateController {
    */
   static async generate(req, res, next) {
     let scope = null;
+    let quotaUserId = null;
+    let quotaReserved = false;
     try {
       const limits = getAiGatewayLimits();
       const {
@@ -78,16 +83,30 @@ export class AiGenerateController {
         }
       }
 
-      const provider = resolveAiProvider(model);
-      const messages = [
+      const platformSettings = await PlatformSettingsService.getSettings();
+      quotaUserId = req.user?.id && !req.user?.isGuest ? req.user.id : null;
+      if (quotaUserId) {
+        try {
+          await QuotaService.consumeQuota(quotaUserId, 'chat', 1, { details: { endpoint: '/api/ai/generate' } });
+          quotaReserved = true;
+        } catch (qErr) {
+          if (qErr instanceof QuotaExceededError) {
+            return res.status(429).json({ success: false, code: qErr.code, error: qErr.message, limit: qErr.limit, used: qErr.used, remaining: qErr.remaining });
+          }
+          throw qErr;
+        }
+      }
+      const effectiveModel = model || platformSettings.default_model;
+      const provider = resolveAiProvider(effectiveModel);
+      const messages = applyStrictCitationGrounding([
         { role: 'system', content: systemPrompt },
         { role: 'user', content: prompt }
-      ];
+      ], platformSettings.strict_citation_grounding);
 
       scope = createTimeoutAbortScope({ res, timeoutMs: limits.timeoutMs });
 
       const rawResponse = await provider.generateResponse({
-        model,
+        model: effectiveModel,
         messages,
         webSearch,
         stream: false,
@@ -109,6 +128,9 @@ export class AiGenerateController {
         timestamp: new Date().toISOString()
       });
     } catch (err) {
+      if (quotaReserved && quotaUserId) {
+        await QuotaService.releaseQuota(quotaUserId, 'chat', 1).catch(() => {});
+      }
       if (res.writableEnded) return;
       const normalized = classifyAiGatewayError(err, scope);
       if (normalized.statusCode === 499) {

@@ -1,17 +1,25 @@
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
 import { Worker } from 'bullmq';
-import { getSharedRedisClient, isRedisReady } from './redisConnection.js';
+import { getSharedRedisClient, isRedisReady, redisManager } from './redisConnection.js';
 import { IMAGE_QUEUE_NAME, inMemoryImageQueue } from './imageQueue.js';
 import { generateComfyUIImage } from '../image/comfyUIService.js';
+import { MessageService } from '../messageService.js';
+import { ConversationService } from '../conversationService.js';
+import { getPool } from '../../db/pool.js';
+import { QuotaService } from '../quotaService.js';
 import { config } from '../../config/index.js';
 
 let imageWorker = null;
 let isProcessingInMemory = false;
+let bootListenerAttached = false;
 
 /**
  * Core image job processor.
  */
 async function processImageJob(job) {
-  const { prompt, negativePrompt, width, height, steps, cfg } = job.data;
+  const { prompt, negativePrompt, width, height, steps, cfg, userId, conversationId } = job.data;
   console.log(`[Image Worker] Starting Image Generation (Job ${job.id}): "${prompt}"`);
 
   const result = await generateComfyUIImage(
@@ -30,8 +38,81 @@ async function processImageJob(job) {
     }
   );
 
+  if (userId) {
+    try {
+      await QuotaService.consumeQuota(userId, 'chat', 1, {
+        idempotencyKey: `img_${job.id}`,
+        details: { jobId: job.id, promptId: result.promptId }
+      });
+    } catch (qErr) {
+      console.warn('[Image Worker] Quota usage recording notice:', qErr.message);
+    }
+
+    try {
+      const uploadsDir = path.resolve(config.upload?.dir || 'uploads', 'generated');
+      const safeName = path.basename(result.filename);
+      const sidecarPath = path.join(uploadsDir, `${safeName}.meta.json`);
+      fs.writeFileSync(
+        sidecarPath,
+        JSON.stringify({ userId, promptId: result.promptId, filename: safeName, createdAt: new Date().toISOString() })
+      );
+    } catch (metaErr) {
+      console.warn('[Image Worker] Could not write image sidecar metadata:', metaErr.message);
+    }
+
+    try {
+      const pool = getPool();
+      const libId = `img_${crypto.randomUUID().slice(0, 12)}`;
+      const meta = JSON.stringify({
+        filename: result.filename,
+        prompt,
+        promptId: result.promptId,
+        sizeBytes: result.sizeBytes
+      });
+      await pool.query(
+        `INSERT INTO library_items (id, user_id, title, content_type, content, preview_text, source_metadata, tags)
+         VALUES (?, ?, ?, 'IMAGE', ?, ?, ?, ?)`,
+        [
+          libId,
+          userId,
+          String(prompt || '').slice(0, 80),
+          result.relativeUrl,
+          String(prompt || '').slice(0, 140),
+          meta,
+          JSON.stringify(['generated-image', 'comfyui'])
+        ]
+      );
+    } catch (libErr) {
+      console.warn('[Image Worker] Could not persist image ownership to library_items:', libErr.message);
+    }
+  }
+
+  let savedMessage = null;
+  if (conversationId && userId) {
+    try {
+      const conversation = await ConversationService.getConversationById(conversationId, userId);
+      if (conversation) {
+        savedMessage = await MessageService.saveAssistantMessage({
+          conversationId,
+          content: `Here is your generated image for: **"${prompt}"**\n\n![Generated Image](${result.relativeUrl})`,
+          model: `Stable Diffusion 1.5 (${config.comfyUI?.defaultModel || 'SD 1.5'})`
+        });
+      }
+    } catch (dbErr) {
+      console.warn('[Image Worker] Could not persist image message to DB:', dbErr.message);
+    }
+  }
+
   console.log(`[Image Worker] Completed Image Generation (Job ${job.id}) -> ${result.filename}`);
-  return result;
+  return {
+    url: result.relativeUrl,
+    relativeUrl: result.relativeUrl,
+    filename: result.filename,
+    prompt,
+    promptId: result.promptId,
+    sizeBytes: result.sizeBytes,
+    message: savedMessage
+  };
 }
 
 /**
@@ -128,3 +209,17 @@ export async function closeImageWorker() {
     }
   }
 }
+
+export function registerImageWorkerBootListener() {
+  if (bootListenerAttached) return;
+  bootListenerAttached = true;
+  redisManager.on('ready', () => {
+    try {
+      initImageWorker();
+    } catch (err) {
+      console.warn('[Image Worker] Failed to boot on Redis ready:', err.message);
+    }
+  });
+}
+
+registerImageWorkerBootListener();

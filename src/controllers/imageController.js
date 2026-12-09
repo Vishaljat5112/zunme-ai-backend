@@ -3,6 +3,9 @@ import path from 'path';
 import crypto from 'crypto';
 import { generateComfyUIImage, checkComfyUIHealth } from '../services/image/comfyUIService.js';
 import { enqueueImageJob, inMemoryImageQueue, getOrCreateImageQueue } from '../services/queue/imageQueue.js';
+import { processNextInMemoryImageJob } from '../services/queue/imageWorker.js';
+import { isRedisReady } from '../services/queue/redisConnection.js';
+import { QuotaService, QuotaExceededError } from '../services/quotaService.js';
 import { MessageService } from '../services/messageService.js';
 import { ConversationService } from '../services/conversationService.js';
 import { getPool } from '../db/pool.js';
@@ -52,6 +55,17 @@ export const ImageController = {
         return res.status(401).json({ success: false, error: 'Authentication required.' });
       }
 
+      if (!req.user?.isGuest) {
+        try {
+          await QuotaService.checkQuota(userId, 'chat', 1);
+        } catch (qErr) {
+          if (qErr instanceof QuotaExceededError) {
+            return res.status(429).json({ success: false, code: qErr.code, error: qErr.message, limit: qErr.limit, used: qErr.used, remaining: qErr.remaining });
+          }
+          throw qErr;
+        }
+      }
+
       // 1. Verify ComfyUI server is reachable before queuing
       const health = await checkComfyUIHealth();
       if (!health.healthy) {
@@ -61,89 +75,119 @@ export const ImageController = {
         });
       }
 
-      // 2. Direct generation execution
-      // We process the generation and deliver the high-res result
-      const result = await generateComfyUIImage({
+      // 2. Enqueue async image generation job (BullMQ or in-memory fallback)
+      const job = await enqueueImageJob({
         prompt: trimmedPrompt,
         negativePrompt,
+        conversationId: conversationId || null,
+        userId,
         width: width ? parseInt(width, 10) : 512,
         height: height ? parseInt(height, 10) : 512,
         steps: steps ? parseInt(steps, 10) : 20,
         cfg: cfg ? parseFloat(cfg) : 7.0
       });
 
-      // 3. Persist server-trusted ownership metadata (.meta.json sidecar + library_items)
-      try {
-        const uploadsDir = path.resolve(config.upload?.dir || 'uploads', 'generated');
-        const safeName = path.basename(result.filename);
-        const sidecarPath = path.join(uploadsDir, `${safeName}.meta.json`);
-        fs.writeFileSync(
-          sidecarPath,
-          JSON.stringify({ userId, promptId: result.promptId, filename: safeName, createdAt: new Date().toISOString() })
-        );
-      } catch (metaErr) {
-        console.warn('[ImageController] Could not write image sidecar metadata:', metaErr.message);
-      }
-      try {
-        const pool = getPool();
-        const libId = `img_${crypto.randomUUID().slice(0, 12)}`;
-        const meta = JSON.stringify({
-          filename: result.filename,
-          prompt: trimmedPrompt,
-          promptId: result.promptId,
-          sizeBytes: result.sizeBytes
+      if (!isRedisReady()) {
+        processNextInMemoryImageJob().catch((err) => {
+          console.warn('[ImageController] In-memory worker error:', err.message);
         });
-        await pool.query(
-          `INSERT INTO library_items (id, user_id, title, content_type, content, preview_text, source_metadata, tags)
-           VALUES (?, ?, ?, 'IMAGE', ?, ?, ?, ?)`,
-          [
-            libId,
-            userId,
-            trimmedPrompt.slice(0, 80),
-            result.relativeUrl,
-            trimmedPrompt.slice(0, 140),
-            meta,
-            JSON.stringify(['generated-image', 'comfyui'])
-          ]
-        );
-      } catch (libErr) {
-        console.warn('[ImageController] Could not persist image ownership to library_items:', libErr.message);
       }
 
-      // 4. Persist to Conversation if conversationId is provided
-      let savedMessage = null;
-      if (conversationId) {
-        try {
-          const conversation = await ConversationService.getConversationById(conversationId, userId);
-          if (conversation) {
-            // Save Assistant Message containing the generated image
-            savedMessage = await MessageService.saveAssistantMessage({
-              conversationId,
-              content: `Here is your generated image for: **"${trimmedPrompt}"**\n\n![Generated Image](${result.relativeUrl})`,
-              model: `Stable Diffusion 1.5 (${config.comfyUI?.defaultModel || 'SD 1.5'})`
-            });
-          }
-        } catch (dbErr) {
-          console.warn('[ImageController] Could not persist image message to DB:', dbErr.message);
-        }
-      }
-
-      return res.json({
+      return res.status(202).json({
         success: true,
-        image: {
-          url: result.relativeUrl,
-          filename: result.filename,
-          prompt: trimmedPrompt,
-          promptId: result.promptId,
-          sizeBytes: result.sizeBytes
-        },
-        message: savedMessage
+        jobId: job.id,
+        status: 'queued'
       });
     } catch (err) {
       console.error('[ImageController Generate Error]:', err);
       return res.status(500).json({
         success: false,
-        error: err.message || 'Image generation failed.'
+        error: 'Failed to queue image generation.'
+      });
+    }
+  },
+
+  /**
+   * Poll image generation job status.
+   * GET /api/images/status/:jobId
+   */
+  async getJobStatus(req, res) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
+
+      if (!req.user?.isGuest) {
+        try {
+          await QuotaService.checkQuota(userId, 'chat', 1);
+        } catch (qErr) {
+          if (qErr instanceof QuotaExceededError) {
+            return res.status(429).json({ success: false, code: qErr.code, error: qErr.message, limit: qErr.limit, used: qErr.used, remaining: qErr.remaining });
+          }
+          throw qErr;
+        }
+      }
+
+      const { jobId } = req.params;
+      if (!jobId) {
+        return res.status(404).json({ success: false, error: 'Image job not found.' });
+      }
+
+      let job = null;
+      let isBullMq = false;
+      if (isRedisReady()) {
+        const queue = getOrCreateImageQueue();
+        if (queue) {
+          job = await queue.getJob(jobId);
+          isBullMq = Boolean(job);
+        }
+      }
+      if (!job) {
+        job = await inMemoryImageQueue.getJob(jobId);
+      }
+
+      if (!job || job.data?.userId !== userId) {
+        return res.status(404).json({ success: false, error: 'Image job not found.' });
+      }
+
+      let rawState = job.status || 'waiting';
+      let progress = 0;
+      let result = job.result || null;
+      let safeError = null;
+
+      if (isBullMq && typeof job.getState === 'function') {
+        rawState = await job.getState();
+        progress = typeof job.progress === 'number' ? job.progress : 0;
+        result = job.returnvalue || null;
+      }
+
+      const statusMap = {
+        waiting: 'queued',
+        delayed: 'queued',
+        active: 'processing',
+        completed: 'completed',
+        failed: 'failed'
+      };
+      const status = statusMap[rawState] || 'queued';
+      if (status === 'completed') progress = 100;
+      if (status === 'failed') {
+        safeError = 'Image generation failed. Please try again.';
+      }
+
+      return res.json({
+        success: true,
+        jobId: job.id,
+        status,
+        progress,
+        result,
+        error: safeError
+      });
+    } catch (err) {
+      console.error('[ImageController Status Error]:', err.message);
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to retrieve image job status.'
       });
     }
   },

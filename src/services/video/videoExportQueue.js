@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { Queue, Worker } from 'bullmq';
-import { getSharedRedisClient, isRedisReady } from '../queue/redisConnection.js';
+import { getSharedRedisClient, isRedisReady, redisManager } from '../queue/redisConnection.js';
 import { config } from '../../config/index.js';
 import { getPool } from '../../db/pool.js';
 import {
@@ -23,6 +23,21 @@ export const VIDEO_EXPORT_QUEUE_NAME = 'kiaanai-video-export';
 
 let videoExportQueue = null;
 let videoExportWorker = null;
+let videoBootListenerAttached = false;
+
+export function registerVideoExportWorkerBootListener() {
+  if (videoBootListenerAttached) return;
+  videoBootListenerAttached = true;
+  redisManager.on('ready', () => {
+    try {
+      initVideoExportWorker();
+    } catch (err) {
+      console.warn('[Video Export Worker] Failed to boot on Redis ready:', err.message);
+    }
+  });
+}
+
+registerVideoExportWorkerBootListener();
 
 async function checkExportInfrastructure() {
   const localFf = await checkLocalFfmpegAvailability();

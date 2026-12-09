@@ -12,7 +12,12 @@
  */
 
 const aiRateBuckets = new Map();
+const hourlyRateBuckets = new Map();
 const MAX_RATE_BUCKET_KEYS = 5000;
+const HOURLY_WINDOW_MS = 3_600_000;
+
+export const STRICT_CITATION_INSTRUCTION =
+  'STRICT CITATION GROUNDING POLICY: Only state factual claims that are directly supported by the provided context or retrieved sources. Do not fabricate citations, URLs, or facts. If the provided context or sources do not contain enough information, state that explicitly.';
 
 export class AiGatewayGuardError extends Error {
   constructor(statusCode, message, code = 'AI_GUARD_ERROR', extra = {}) {
@@ -277,4 +282,54 @@ export function classifyAiGatewayError(err, scope = null) {
 
 export function clearAiRateLimitsForTest() {
   aiRateBuckets.clear();
+  hourlyRateBuckets.clear();
+}
+
+/**
+ * Enforces a separate 1-hour (3,600,000ms) sliding-window cap (single-process in-memory).
+ */
+export function enforceHourlyCap(req, { bucketPrefix, maxPerHour, code = 'HOURLY_CAP_EXCEEDED', label = 'requests' }) {
+  const limit = parsePositiveInt(maxPerHour, 60);
+  const isAuthenticated = Boolean(req.user && !req.user.isGuest && req.user.id);
+  const ipFallback = req.ip || req.socket?.remoteAddress || 'unknown';
+  const actorId = isAuthenticated ? `auth:${String(req.user.id)}` : `guest:${String(req.user?.id || ipFallback)}`;
+  const key = `${bucketPrefix}:${actorId}`;
+
+  const now = Date.now();
+  const windowStart = now - HOURLY_WINDOW_MS;
+
+  if (hourlyRateBuckets.size > MAX_RATE_BUCKET_KEYS) {
+    for (const [k, timestamps] of hourlyRateBuckets.entries()) {
+      if (!timestamps.some((ts) => ts > windowStart)) {
+        hourlyRateBuckets.delete(k);
+      }
+    }
+  }
+
+  const recent = (hourlyRateBuckets.get(key) || []).filter((ts) => ts > windowStart);
+  if (recent.length >= limit) {
+    hourlyRateBuckets.set(key, recent);
+    const retryAfterSeconds = Math.max(1, Math.ceil((recent[0] + HOURLY_WINDOW_MS - now) / 1000));
+    throw new AiGatewayGuardError(
+      429,
+      `Hourly ${label} cap exceeded (${limit}/hour). Please retry in ${retryAfterSeconds}s.`,
+      code,
+      { retryAfterSeconds }
+    );
+  }
+
+  recent.push(now);
+  hourlyRateBuckets.set(key, recent);
+}
+
+/**
+ * Injects server-controlled citation grounding instruction when enabled.
+ */
+export function applyStrictCitationGrounding(messages, enabled) {
+  if (!enabled || !Array.isArray(messages)) return messages;
+  const hasGrounding = messages.some(
+    (m) => m?.role === 'system' && typeof m.content === 'string' && m.content.includes('STRICT CITATION GROUNDING POLICY')
+  );
+  if (hasGrounding) return messages;
+  return [{ role: 'system', content: STRICT_CITATION_INSTRUCTION }, ...messages];
 }
