@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -6,6 +6,12 @@ import express from 'express';
 import { BrandController } from '../controllers/brandController.js';
 import { DesignController } from '../controllers/designController.js';
 import { apiRouter } from '../routes/apiRouter.js';
+import { QuotaService } from '../services/quotaService.js';
+import { getPool } from '../db/pool.js';
+
+after(async () => {
+  await getPool().end();
+});
 
 function createMockRes() {
   return {
@@ -233,15 +239,16 @@ test('021_design_brand_studio_schema.sql defines all 4 tables, FKs, and indexes'
 });
 
 test('BrandController enforces validation, CRUD, asset upload, and tenant isolation', async () => {
+  const testUserId = `u_brand_${Date.now()}`;
   // Missing brandName -> 400
   const badRes = createMockRes();
-  await BrandController.createBrand({ user: { id: 'u1' }, body: { brandName: '' } }, badRes);
+  await BrandController.createBrand({ user: { id: testUserId }, body: { brandName: '' } }, badRes);
   assert.equal(badRes.statusCode, 400);
 
   // Create brand -> 201
   const createRes = createMockRes();
   await BrandController.createBrand(
-    { user: { id: 'u1' }, body: { brandName: 'Acme Studio', colors: ['#111111'] } },
+    { user: { id: testUserId }, body: { brandName: 'Acme Studio', colors: ['#111111'] } },
     createRes
   );
   assert.equal(createRes.statusCode, 201);
@@ -254,29 +261,39 @@ test('BrandController enforces validation, CRUD, asset upload, and tenant isolat
   assert.equal(crossRes.statusCode, 404);
 
   // Upload brand asset -> 201
-  const assetRes = createMockRes();
-  await BrandController.createOrUploadBrandAsset(
-    {
-      user: { id: 'u1' },
-      body: { brandId, category: 'logo', title: 'Primary Logo' },
-      file: { filename: 'logo.png', mimetype: 'image/png', size: 2048 },
-    },
-    assetRes
-  );
-  assert.equal(assetRes.statusCode, 201);
-  assert.ok(assetRes.body.asset.id);
+  const origConsume = QuotaService.consumeQuota;
+  const origRelease = QuotaService.releaseQuota;
+  QuotaService.consumeQuota = async () => ({ duplicate: false, recordId: 'use_mock' });
+  QuotaService.releaseQuota = async () => {};
+  try {
+    const assetRes = createMockRes();
+    await BrandController.createOrUploadBrandAsset(
+      {
+        user: { id: testUserId },
+        body: { brandId, category: 'logo', title: 'Primary Logo' },
+        file: { filename: 'logo.png', mimetype: 'image/png', size: 2048 },
+      },
+      assetRes
+    );
+    assert.equal(assetRes.statusCode, 201);
+    assert.ok(assetRes.body.asset.id);
+  } finally {
+    QuotaService.consumeQuota = origConsume;
+    QuotaService.releaseQuota = origRelease;
+  }
 
   // Delete brand -> 200
   const delRes = createMockRes();
-  await BrandController.deleteBrand({ user: { id: 'u1' }, params: { brandId } }, delRes);
+  await BrandController.deleteBrand({ user: { id: testUserId }, params: { brandId } }, delRes);
   assert.equal(delRes.statusCode, 200);
 });
 
 test('DesignController enforces CRUD, duplicate, optimistic concurrency 409, and asset upload', async () => {
+  const testUserId = `u_design_${Date.now()}`;
   // Create design -> 201
   const createRes = createMockRes();
   await DesignController.createDesign(
-    { user: { id: 'u1' }, body: { title: 'Launch Banner', width: 1200, height: 628, document: { layers: [] } } },
+    { user: { id: testUserId }, body: { title: 'Launch Banner', width: 1200, height: 628, document: { layers: [] } } },
     createRes
   );
   assert.equal(createRes.statusCode, 201);
@@ -284,7 +301,7 @@ test('DesignController enforces CRUD, duplicate, optimistic concurrency 409, and
 
   // Duplicate -> 201
   const dupRes = createMockRes();
-  await DesignController.duplicateDesign({ user: { id: 'u1' }, params: { designId } }, dupRes);
+  await DesignController.duplicateDesign({ user: { id: testUserId }, params: { designId } }, dupRes);
   assert.equal(dupRes.statusCode, 201);
   assert.match(dupRes.body.design.title, /\(Copy\)$/);
 
@@ -292,7 +309,7 @@ test('DesignController enforces CRUD, duplicate, optimistic concurrency 409, and
   const conflictRes = createMockRes();
   await DesignController.updateDesign(
     {
-      user: { id: 'u1' },
+      user: { id: testUserId },
       params: { designId },
       body: { title: 'Updated', expectedUpdatedAt: '2000-01-01T00:00:00.000Z' },
     },
@@ -300,18 +317,27 @@ test('DesignController enforces CRUD, duplicate, optimistic concurrency 409, and
   );
   assert.equal(conflictRes.statusCode, 409);
 
-  // Upload design asset -> 201
-  const assetRes = createMockRes();
-  await DesignController.uploadDesignAsset(
-    {
-      user: { id: 'u1' },
-      body: { designId, name: 'Hero Image' },
-      file: { filename: 'hero.png', mimetype: 'image/png', size: 4096 },
-    },
-    assetRes
-  );
-  assert.equal(assetRes.statusCode, 201);
-  assert.ok(assetRes.body.asset.id);
+  const origConsume = QuotaService.consumeQuota;
+  const origRelease = QuotaService.releaseQuota;
+  QuotaService.consumeQuota = async () => ({ duplicate: false, recordId: 'use_mock' });
+  QuotaService.releaseQuota = async () => {};
+  try {
+    // Upload design asset -> 201
+    const assetRes = createMockRes();
+    await DesignController.uploadDesignAsset(
+      {
+        user: { id: testUserId },
+        body: { designId, name: 'Hero Image' },
+        file: { filename: 'hero.png', mimetype: 'image/png', size: 4096 },
+      },
+      assetRes
+    );
+    assert.equal(assetRes.statusCode, 201);
+    assert.ok(assetRes.body.asset.id);
+  } finally {
+    QuotaService.consumeQuota = origConsume;
+    QuotaService.releaseQuota = origRelease;
+  }
 
   // Cross-tenant delete -> 404
   const crossDel = createMockRes();
@@ -319,8 +345,8 @@ test('DesignController enforces CRUD, duplicate, optimistic concurrency 409, and
   assert.equal(crossDel.statusCode, 404);
 
   // Cleanup created design & duplicate
-  await DesignController.deleteDesign({ user: { id: 'u1' }, params: { designId } }, createMockRes());
-  await DesignController.deleteDesign({ user: { id: 'u1' }, params: { designId: dupRes.body.design.id } }, createMockRes());
+  await DesignController.deleteDesign({ user: { id: testUserId }, params: { designId } }, createMockRes());
+  await DesignController.deleteDesign({ user: { id: testUserId }, params: { designId: dupRes.body.design.id } }, createMockRes());
 });
 
 test('API router protects /api/brands and /api/designs with 401 when unauthenticated', async () => {

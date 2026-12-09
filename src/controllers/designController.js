@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { getPool } from '../db/pool.js';
+import { QuotaService, QuotaExceededError } from '../services/quotaService.js';
 
 function formatDesignRow(r) {
   let document = {};
@@ -299,13 +300,36 @@ export class DesignController {
       const title = (typeof req.body?.title === 'string' && req.body.title.trim()) || file.originalname || 'Design Asset';
       const id = 'dasset_' + crypto.randomBytes(6).toString('hex');
       const assetUrl = `/uploads/${file.filename}`;
+      const fileSize = Number(file.size || 0);
       const pool = getPool();
 
-      await pool.query(
-        `INSERT INTO design_assets (id, user_id, design_id, title, asset_url, mime_type, file_size)
-         VALUES (?, ?, NULL, ?, ?, ?, ?)`,
-        [id, userId, title.slice(0, 255), assetUrl, file.mimetype || null, Number(file.size || 0)]
-      );
+      let quotaReserved = false;
+      if (fileSize > 0) {
+        try {
+          await QuotaService.consumeQuota(userId, 'storage', fileSize, {
+            details: { endpoint: 'designs-assets' },
+          });
+          quotaReserved = true;
+        } catch (qErr) {
+          if (qErr instanceof QuotaExceededError) {
+            return res.status(429).json({ success: false, error: qErr.message, code: 'QUOTA_EXCEEDED' });
+          }
+          throw qErr;
+        }
+      }
+
+      try {
+        await pool.query(
+          `INSERT INTO design_assets (id, user_id, design_id, title, asset_url, mime_type, file_size)
+           VALUES (?, ?, NULL, ?, ?, ?, ?)`,
+          [id, userId, title.slice(0, 255), assetUrl, file.mimetype || null, fileSize]
+        );
+      } catch (dbErr) {
+        if (quotaReserved) {
+          await QuotaService.releaseQuota(userId, 'storage', fileSize).catch(() => {});
+        }
+        throw dbErr;
+      }
 
       const [rows] = await pool.query('SELECT * FROM design_assets WHERE id = ? LIMIT 1', [id]);
       return res.status(201).json({ success: true, asset: formatDesignAssetRow(rows[0]) });
@@ -320,9 +344,17 @@ export class DesignController {
       if (!userId) return res.status(401).json({ success: false, error: 'Authentication required.' });
       const { assetId } = req.params;
       const pool = getPool();
+      const [existingRows] = await pool.query(
+        'SELECT file_size FROM design_assets WHERE id = ? AND user_id = ? LIMIT 1',
+        [assetId, userId]
+      );
       const [result] = await pool.query('DELETE FROM design_assets WHERE id = ? AND user_id = ?', [assetId, userId]);
       if (!result || result.affectedRows === 0) {
         return res.status(404).json({ success: false, error: 'Design asset not found.' });
+      }
+      const deletedSize = Number(existingRows?.[0]?.file_size || 0);
+      if (deletedSize > 0) {
+        await QuotaService.releaseQuota(userId, 'storage', deletedSize).catch(() => {});
       }
       return res.status(200).json({ success: true, id: assetId });
     } catch (err) {

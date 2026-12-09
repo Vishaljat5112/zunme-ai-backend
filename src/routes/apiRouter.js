@@ -41,6 +41,7 @@ import { SoftwareIdentityAuth } from '../ai/software-integration/softwareIdentit
 import { upload } from '../middleware/uploadMiddleware.js';
 import { BrandController } from '../controllers/brandController.js';
 import { DesignController } from '../controllers/designController.js';
+import { AdminAiToolsController } from '../controllers/adminAiToolsController.js';
 import { authMiddleware, requireAuth, requireRole } from '../middleware/authMiddleware.js';
 
 export const apiRouter = Router();
@@ -259,6 +260,8 @@ apiRouter.post('/warehouse/templates/:id/deploy', requireAuth, WarehouseControll
 apiRouter.get('/warehouse/deployments', requireAuth, WarehouseController.listDeployments);
 
 // 6. Creator Studio
+apiRouter.get('/creators/public', CreatorController.listPublicCreators);
+apiRouter.get('/creators/public/:creatorId', CreatorController.getPublicCreatorProfile);
 apiRouter.get('/creator/profile', requireAuth, CreatorController.getProfile);
 apiRouter.patch('/creator/profile', requireAuth, CreatorController.updateProfile);
 apiRouter.get('/creator/submissions', requireAuth, CreatorController.listSubmissions);
@@ -289,6 +292,8 @@ apiRouter.delete('/seo/keywords/:id', requireAuth, SeoController.deleteKeyword);
 apiRouter.get('/seo/projects', requireAuth, SeoController.listProjects);
 apiRouter.post('/seo/projects', requireAuth, SeoController.createProject);
 apiRouter.get('/admin/seo/overview', requireRole('ADMIN', 'SUPER_ADMIN'), SeoController.adminOverview);
+apiRouter.get('/admin/ai-tools', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), AdminAiToolsController.listTools);
+apiRouter.patch('/admin/ai-tools/:toolId', requireAuth, requireRole('ADMIN', 'SUPER_ADMIN'), AdminAiToolsController.updateTool);
 
 // 10. Brand Identity & Creative Design Studio (19 Endpoints)
 apiRouter.get('/brands', requireAuth, BrandController.listBrands);

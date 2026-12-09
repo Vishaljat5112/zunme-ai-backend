@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { config } from '../config/index.js';
 import { getPool } from '../db/pool.js';
+import { QuotaService, QuotaExceededError } from './quotaService.js';
 import { OpenAiProvider } from './ai/openaiProvider.js';
 import { OllamaProvider } from './ai/ollamaProvider.js';
 import { GrokProvider } from './ai/grokProvider.js';
@@ -706,8 +707,18 @@ export const WordProcessorAiService = {
     // 1. Validate request payload and limits before consuming rate-limit budget or calling provider
     const validated = validateAssistPayload(body, cfg.limits);
 
-    // 2. Enforce per-user rate limit
+    // 2. Enforce per-user rate limit & monthly chat quota
     checkAndRecordRateLimit(userId, cfg.limits.rateLimitPerMin);
+    try {
+      await QuotaService.consumeQuota(userId, 'chat', 1, {
+        details: { endpoint: 'word-processor-ai', action: validated.action },
+      });
+    } catch (err) {
+      if (err instanceof QuotaExceededError) {
+        throw new WordProcessorAiError(429, err.message, 'QUOTA_EXCEEDED');
+      }
+      throw err;
+    }
 
     // 3. Build delimited, prompt-injection-resistant messages
     const messages = buildActionMessages(validated);
@@ -773,16 +784,6 @@ export const WordProcessorAiService = {
       console.log(
         `[WordProcessorAI] userId=${userId} action=${validated.action} provider=${providerName} model=${resolvedModel} inputChars=${validated.totalInputChars} outputChars=${content.length} tokensUsed=${tokensUsed} latencyMs=${latencyMs}`
       );
-
-      // Non-blocking usage logging to existing usage_records table
-      void recordWordProcessorAiUsage(userId, {
-        action: validated.action,
-        provider: providerName,
-        model: resolvedModel,
-        tokensUsed,
-        inputChars: validated.totalInputChars,
-        latencyMs
-      });
 
       return {
         success: true,

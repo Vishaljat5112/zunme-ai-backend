@@ -6,6 +6,7 @@ import { promisify } from 'util';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
 import { getPool } from '../../db/pool.js';
+import { QuotaService, QuotaExceededError } from '../quotaService.js';
 import { config } from '../../config/index.js';
 import {
   VIDEO_UPLOAD_DIR,
@@ -490,15 +491,9 @@ export const VideoService = {
   },
 
   async recordUsage(userId, operationType, details) {
-    try {
-      const pool = getPool();
-      const id = `usg_${crypto.randomBytes(8).toString('hex')}`;
-      await pool.query(
-        `INSERT INTO usage_records (id, user_id, operation_type, units, details) VALUES (?, ?, ?, 1, ?)`,
-        [id, userId, operationType, JSON.stringify(details)]
-      );
-    } catch (err) {
-      console.warn('[VideoService] Could not log usage_records:', err.message);
-    }
+    if (!userId) return;
+    await QuotaService.consumeQuota(userId, 'chat', 1, {
+      details: { operationType, ...(details || {}) },
+    });
   }
 };

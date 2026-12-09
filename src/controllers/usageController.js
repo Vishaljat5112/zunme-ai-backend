@@ -88,9 +88,12 @@ export class UsageController {
   static async adminGetUsage(req, res) {
     try {
       const pool = getPool();
+      const startedAt = Date.now();
       const [tokenRows] = await pool.query('SELECT SUM(COALESCE(tokens_used, 120)) as totalTokens FROM messages');
       const [searchRows] = await pool.query('SELECT COUNT(*) as totalSearches FROM search_history');
       const [libRows] = await pool.query('SELECT COUNT(*) as totalItems, SUM(LENGTH(content)) as totalStorage FROM library_items');
+      const [clusterRows] = await pool.query("SELECT COUNT(*) as activeCount FROM software_integrations WHERE status = 'ACTIVE'");
+      const dbLatencyMs = Math.max(1, Date.now() - startedAt);
 
       return res.status(200).json({
         success: true,
@@ -99,8 +102,8 @@ export class UsageController {
           totalSearchesExecuted: searchRows[0]?.totalSearches || 0,
           totalLibraryItems: libRows[0]?.totalItems || 0,
           totalStorageBytes: libRows[0]?.totalStorage || 0,
-          p95Latency: '180ms',
-          activeClusters: 4
+          p95Latency: `${dbLatencyMs}ms`,
+          activeClusters: Number(clusterRows[0]?.activeCount ?? 0)
         }
       });
     } catch (err) {

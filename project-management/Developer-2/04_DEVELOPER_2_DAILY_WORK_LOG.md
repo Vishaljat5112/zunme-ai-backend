@@ -206,6 +206,155 @@
 - **Remaining Work:** Developer 1 DB review (`PENDING REVIEW`), Browser QA (`PENDING BROWSER QA`).
 - **Next Task Recommendation:** Complete remaining P1 tasks or proceed to final project-wide Browser QA.
 
+### Day 3 — 2026-12-09 (TASK-019 Phase 2)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-019`
+- **Task Name:** Replace Mock Admin AI Tools Catalog (Phase 2: Backend Implementation)
+- **Work Actually Completed:**
+  - Created and applied `src/db/migrations/023_admin_ai_tools_schema.sql` (`admin_ai_tools` table + idempotent seed for `tool_1`–`tool_6`).
+  - Implemented `src/controllers/adminAiToolsController.js` (`listTools`, `updateTool`) aggregating only `usage_records` with explicit `toolId`/`format` metadata (returning `0` truthfully when absent).
+  - Registered `GET /api/admin/ai-tools` and `PATCH /api/admin/ai-tools/:toolId` in `src/routes/apiRouter.js` with `requireAuth` + `requireRole('ADMIN', 'SUPER_ADMIN')`.
+  - Created `src/tests/adminAiTools.test.js`.
+- **Tests Performed & Actual Results:**
+  - `node --test src/tests/adminAiTools.test.js`: `3/3` passed (`0` failed, exit code `0`, `2.32s`).
+- **Git Commit ID:** *(Uncommitted — per policy)*
+- **Remaining Work:** Phase 3 (Frontend integration in `apiClient.ts` & `AdminAIToolsPage.tsx`).
+
+### Day 3 — 2026-12-09 (TASK-019 Phase 3)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-019`
+- **Task Name:** Replace Mock Admin AI Tools Catalog (Phase 3: Frontend Integration)
+- **Work Actually Completed:**
+  - Added `getAdminAiTools()` and `updateAdminAiTool(toolId, payload)` to `zunmi-ai-frontend/src/services/apiClient.ts`.
+  - Removed `DEFAULT_TOOLS` and hardcoded `runsCount` values from `zunmi-ai-frontend/src/pages/admin/AdminAIToolsPage.tsx`; wired `GET /api/admin/ai-tools` and `PATCH /api/admin/ai-tools/:toolId` with loading/error states and duplicate-toggle protection.
+- **Git Commit ID:** *(Uncommitted — per policy)*
+- **Remaining Work:** Phase 4 (Final Verification & Browser QA).
+
+### Day 3 — 2026-12-09 (TASK-019 Phase 4 — Final QA)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-019`
+- **Task Name:** Replace Mock Admin AI Tools Catalog (Phase 4: Final QA & Regression)
+- **Database Verification:** `SELECT id, name, status FROM admin_ai_tools ORDER BY sort_order` confirmed all `6` tools (`tool_1`–`tool_6`) exist with `ACTIVE` status.
+- **Code Verification:** `DEFAULT_TOOLS` completely removed from `AdminAIToolsPage.tsx`.
+- **Tests Performed & Actual Results:**
+  - `node --test src/tests/adminAiTools.test.js`: `3/3` passed (`0` failed, exit code `0`, `2.27s`).
+  - `npx tsc --noEmit` & `npm run build` (`zunmi-ai-frontend`): Passed (`0` errors, `2606` modules built cleanly, exit code `0`).
+- **Browser QA Status:** `PENDING BROWSER QA` (Chrome DevTools `DevToolsActivePort` unavailable).
+- **Final Status:** `IMPLEMENTATION LOCKED — BROWSER QA DEFERRED`
+
+### Day 3 — 2026-12-09 (TASK-024 Phase 3 — Frontend Integration & QA)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-024`
+- **Task Name:** Admin Reports CSV Export Integration & QA
+- **Work Actually Completed:**
+  - Added `exportAdminReportsCsv(range)` in `zunmi-ai-frontend/src/services/apiClient.ts` calling `GET /api/admin/reports/export` with Bearer auth and `Content-Disposition` filename parsing.
+  - Wired `AdminReportsPage.tsx` `Export Analytics CSV` button to `apiClient.exportAdminReportsCsv(selectedRange)` with `isExporting` duplicate-request guard, blob download, and success/error toasts.
+  - Verified `180ms` and `activeClusters: 4` are absent from `zunmi-ai-frontend/src/pages/admin/`.
+- **Browser QA Status:** `PENDING BROWSER QA` (Chrome DevTools `DevToolsActivePort` unavailable).
+- **Final Status:** `IMPLEMENTATION LOCKED — BROWSER QA DEFERRED`
+
+### Day 3 — 2026-12-09 (TASK-024 Phase 4 — Final Verification)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-024`
+- **Task Name:** Admin Reports CSV Export & Backend Metrics Verification
+- **Work Actually Completed:**
+  - Removed hardcoded `p95Latency: '180ms'` and `activeClusters: 4` from `src/controllers/usageController.js`; replaced with measured DB query latency (`${dbLatencyMs}ms`) and `COUNT(*) FROM software_integrations WHERE status = 'ACTIVE'`.
+  - Verified `ReportsController.exportCsv` returns `200`, `Content-Type: text/csv`, `Content-Disposition: attachment; filename="zunme_analytics_report.csv"`, and `367` CSV lines from live MySQL.
+- **Tests & Build:** Frontend `tsc --noEmit` & `npm run build` passed (`0` errors, exit code `0`).
+- **Browser QA Status:** `PENDING BROWSER QA` (Chrome DevTools `DevToolsActivePort` unavailable).
+
+### Day 3 — 2026-12-09 (TASK-024 Phase 5 — Browser QA)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-024`
+- **Task Name:** Admin Reports CSV Export & Backend Metrics (Phase 5: Browser QA)
+- **Browser QA Result:** `BLOCKED` (`DevToolsActivePort` not found at `C:\Users\Admin\AppData\Local\Google\Chrome\User Data\DevToolsActivePort`).
+- **Automated/Build Evidence:** Backend `ReportsController.exportCsv` (`200`, `text/csv`, `367` lines) & frontend `tsc --noEmit` / `npm run build` (`0` errors, exit code `0`) verified in Phase 3/4.
+- **Final Status:** `IMPLEMENTATION LOCKED — BROWSER QA DEFERRED`
+
+### Day 3 — 2026-12-09 (TASK-034 Phase 2 — Backend Public Creator APIs)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-034`
+- **Task Name:** Replace Mock Public Creator Profile & Marketplace (Phase 2: Backend APIs)
+- **Work Actually Completed:**
+  - Added `CreatorController.listPublicCreators` (`GET /api/creators/public`) and `CreatorController.getPublicCreatorProfile` (`GET /api/creators/public/:creatorId`) in `src/controllers/creatorController.js` and registered routes in `src/routes/apiRouter.js`.
+  - Enforced `s.status = 'APPROVED'` filtering, pagination, `404` on missing/unapproved profiles, and strict exclusion of private fields (`total_earnings`, `pending_balance`, `email`, `feedback`).
+  - Created `src/tests/publicCreatorMarketplace.test.js`.
+- **Tests Performed & Actual Results:**
+  - `node --test src/tests/publicCreatorMarketplace.test.js`: `2/2` passed (`0` failed, exit code `0`).
+- **Git Commit ID:** *(Uncommitted — per policy)*
+- **Remaining Work:** Phase 3 (Frontend integration in `apiClient.ts`, `PublicCreatorProfilePage.tsx`, `CreatorStudioPage.tsx`).
+
+### Day 3 — 2026-12-09 (TASK-034 Phase 3 — Frontend Integration)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-034`
+- **Task Name:** Replace Mock Public Creator Profile & Marketplace (Phase 3: Frontend Integration)
+- **Work Actually Completed:**
+  - Added `getPublicCreators(page, limit, search)` and `getPublicCreatorProfile(creatorId)` in `zunmi-ai-frontend/src/services/apiClient.ts`.
+  - Updated `PublicCreatorProfilePage.tsx` to load real approved creator & submission data via `getPublicCreatorProfile` with loading/error/not-found states, removing mock profiles and static portfolio arrays.
+  - Updated `CreatorStudioPage.tsx` marketplace state (`communityAssets`) to load from `getPublicCreators(1, 24)` while preserving authenticated creator APIs.
+- **Git Commit ID:** *(Uncommitted — per policy)*
+- **Remaining Work:** Browser QA (`PENDING BROWSER QA`).
+
+### Day 3 — 2026-12-09 (TASK-034 Phase 4 — Integration, Security & Regression)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-034`
+- **Task Name:** Replace Mock Public Creator Profile & Marketplace (Phase 4: Final Verification)
+- **Tests & Build:**
+  - `node --test src/tests/publicCreatorMarketplace.test.js`: `2/2` passed (`0` failed, exit code `0`).
+  - Frontend `npx tsc --noEmit` & `npm run build`: Passed (`0` errors, `2606` modules built cleanly, exit code `0`).
+- **Security Verification:** Public endpoints filter strictly to `status = 'APPROVED'`, return `404` for unapproved/missing profiles, and exclude `total_earnings`, `pending_balance`, `email`, `phone`, and `feedback`. Authenticated Creator Studio endpoints remain `req.user.id`-scoped.
+- **Browser QA Status:** `BLOCKED` (`DevToolsActivePort` unavailable).
+- **Final Status:** `IMPLEMENTATION LOCKED — BROWSER QA DEFERRED`
+
+### Day 3 — 2026-12-09 (TASK-034 Phase 5 — Final Browser QA & Readiness)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-034`
+- **Task Name:** Replace Mock Public Creator Profile & Marketplace (Phase 5: Browser QA)
+- **Live Server & API Check:** Ports `5000` & `5173` listening; `GET /api/creators/public` -> `200` (`1` approved creator); `GET /api/creator/profile` -> `401` unauthenticated.
+- **Browser QA Result:** `BLOCKED` (`DevToolsActivePort` not found at `C:\Users\Admin\AppData\Local\Google\Chrome\User Data\DevToolsActivePort`).
+- **Final Status:** `IMPLEMENTATION COMPLETE — BROWSER QA BLOCKED`
+
+### Day 3 — 2026-12-09 (TASK-035 Phase 2 — Coding Studio User Diff Input)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-035`
+- **Task Name:** Coding Studio User Diff Input & SEO Projects (Phase 2: Coding Studio)
+- **Work Actually Completed:**
+  - Created `zunmi-ai-frontend/src/utils/unifiedDiffParser.ts` (`parseUnifiedDiff`, `MAX_DIFF_BYTES` = 512 KB, multi-file unified diff parsing, Windows/Unix line endings, header exclusion, empty/invalid/size validation).
+  - Updated `zunmi-ai-frontend/src/pages/coding/CodingDevStudioPage.tsx` to remove `SAMPLE_DIFFS`, add user diff paste `<textarea>` and `.diff`/`.patch`/`.txt` file upload, **Parse Diff** / **Clear** controls, validation error display, and `selectedDiff` guard on Code Blueprint save.
+  - Created `zunmi-ai-frontend/src/tests/coding/unifiedDiffParser.test.ts`.
+- **Tests Performed & Actual Results:**
+  - `npx vitest run src/tests/coding/unifiedDiffParser.test.ts`: `2/2` passed (`0` failed, exit code `0`, `27.12s`).
+- **Git Commit ID:** *(Uncommitted — per policy)*
+- **Remaining Work:** Phase 3 (`SEOWorkspacePage.tsx` integration).
+
+### Day 3 — 2026-12-09 (TASK-035 Phase 3 — SEO Projects API Integration)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-035`
+- **Task Name:** Coding Studio User Diff Input & SEO Projects (Phase 3: SEO Projects)
+- **Work Actually Completed:**
+  - Wired `SEOWorkspacePage.tsx` to `apiClient.getSeoProjects()` (`GET /api/seo/projects`) and `apiClient.createSeoProject()` (`POST /api/seo/projects`) with `isLoadingProjects`, `projectsError`, and `isCreatingProject` duplicate-submission guard.
+- **Git Commit ID:** *(Uncommitted — per policy)*
+- **Remaining Work:** Phase 4 (Final Verification & Build) & Phase 5 (Browser QA).
+
+### Day 3 — 2026-12-09 (TASK-035 Phase 4 — Automated QA, Security & Regression)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-035`
+- **Task Name:** Coding Studio User Diff Input & SEO Projects (Phase 4: QA & Regression)
+- **PASS:**
+  - `npx vitest run src/tests/coding/unifiedDiffParser.test.ts`: `2/2` passed (`0` failed, exit code `0`).
+  - `npx tsc --noEmit` & `npm run build`: Passed (`0` errors, `2606` modules built cleanly, exit code `0`).
+  - `GET http://127.0.0.1:5000/api/seo/projects` (unauthenticated): Returned `401`.
+- **BLOCKED:** Live Browser QA (`DevToolsActivePort` unavailable).
+- **Final Status:** `IMPLEMENTATION LOCKED — BROWSER QA DEFERRED`
+
+### Day 3 — 2026-12-09 (TASK-035 Phase 5 — Final Browser QA & Closure)
+- **Date:** 2026-12-09
+- **Assigned Task ID:** `TASK-035`
+- **Task Name:** Coding Studio User Diff Input & SEO Projects (Phase 5: Browser QA)
+- **Browser QA Result:** `BLOCKED` (`DevToolsActivePort` not found at `C:\Users\Admin\AppData\Local\Google\Chrome\User Data\DevToolsActivePort`).
+- **Automated/Build Evidence (Phase 4):** `unifiedDiffParser.test.ts` (`2/2` passed, exit `0`), `npx tsc --noEmit` & `npm run build` (`0` errors, `2606` modules, exit `0`), `GET /api/seo/projects` unauthenticated (`401`).
+- **Final Status:** `TASK-035 IMPLEMENTATION COMPLETE — BROWSER QA BLOCKED`
+
 <!-- APPEND NEW DAILY ENTRIES BELOW THIS LINE USING THIS FORMAT:
 ### Day N — YYYY-MM-DD
 - **Date:** YYYY-MM-DD

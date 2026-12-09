@@ -364,5 +364,150 @@ export class CreatorController {
       return res.status(500).json({ success: false, error: err.message });
     }
   }
+
+  /**
+   * GET /api/creators/public
+   * Public marketplace listing of approved creators & their approved submissions.
+   */
+  static async listPublicCreators(req, res) {
+    try {
+      const pool = getPool();
+      const page = Math.max(1, parseInt(String(req.query?.page || '1'), 10) || 1);
+      const limit = Math.min(50, Math.max(1, parseInt(String(req.query?.limit || '12'), 10) || 12));
+      const offset = (page - 1) * limit;
+      const search = typeof req.query?.search === 'string' ? req.query.search.trim() : '';
+
+      let whereSql = `EXISTS (
+        SELECT 1 FROM creator_submissions s
+        WHERE s.creator_id = cp.user_id AND s.status = 'APPROVED'
+      )`;
+      const params = [];
+      if (search) {
+        whereSql += ` AND (cp.display_name LIKE ? OR cp.bio LIKE ?)`;
+        params.push(`%${search}%`, `%${search}%`);
+      }
+
+      const [countRows] = await pool.query(
+        `SELECT COUNT(*) AS total FROM creator_profiles cp WHERE ${whereSql}`,
+        params
+      );
+      const total = Number(countRows?.[0]?.total || 0);
+
+      const [profileRows] = await pool.query(
+        `SELECT cp.id, cp.user_id, cp.display_name, cp.bio, cp.tier_level, cp.is_verified, cp.followers_count, cp.created_at
+         FROM creator_profiles cp
+         WHERE ${whereSql}
+         ORDER BY cp.followers_count DESC, cp.created_at DESC
+         LIMIT ? OFFSET ?`,
+        [...params, limit, offset]
+      );
+
+      const creatorUserIds = (profileRows || []).map((p) => p.user_id).filter(Boolean);
+      const submissionsByCreator = new Map();
+      if (creatorUserIds.length > 0) {
+        const placeholders = creatorUserIds.map(() => '?').join(',');
+        const [subRows] = await pool.query(
+          `SELECT id, creator_id, title, type, category, downloads, submitted_at
+           FROM creator_submissions
+           WHERE creator_id IN (${placeholders}) AND status = 'APPROVED'
+           ORDER BY downloads DESC, submitted_at DESC`,
+          creatorUserIds
+        );
+        for (const s of subRows || []) {
+          if (!submissionsByCreator.has(s.creator_id)) submissionsByCreator.set(s.creator_id, []);
+          submissionsByCreator.get(s.creator_id).push({
+            id: s.id,
+            title: s.title,
+            type: s.type,
+            category: s.category,
+            downloads: Number(s.downloads || 0),
+            submittedAt: s.submitted_at,
+          });
+        }
+      }
+
+      const creators = (profileRows || []).map((cp) => ({
+        id: cp.id,
+        userId: cp.user_id,
+        displayName: cp.display_name,
+        bio: cp.bio,
+        tierLevel: cp.tier_level,
+        isVerified: Boolean(cp.is_verified),
+        followersCount: Number(cp.followers_count || 0),
+        createdAt: cp.created_at,
+        submissions: submissionsByCreator.get(cp.user_id) || [],
+      }));
+
+      return res.status(200).json({
+        success: true,
+        creators,
+        pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: 'Failed to load public creators.' });
+    }
+  }
+
+  /**
+   * GET /api/creators/public/:creatorId
+   * Public detail for a single approved creator profile and their approved submissions.
+   */
+  static async getPublicCreatorProfile(req, res) {
+    try {
+      const { creatorId } = req.params;
+      if (!creatorId || typeof creatorId !== 'string') {
+        return res.status(400).json({ success: false, error: 'Invalid creatorId.' });
+      }
+      const pool = getPool();
+      const [rows] = await pool.query(
+        `SELECT cp.id, cp.user_id, cp.display_name, cp.bio, cp.tier_level, cp.is_verified, cp.followers_count, cp.created_at
+         FROM creator_profiles cp
+         WHERE (cp.id = ? OR cp.user_id = ?)
+           AND EXISTS (
+             SELECT 1 FROM creator_submissions s
+             WHERE s.creator_id = cp.user_id AND s.status = 'APPROVED'
+           )
+         LIMIT 1`,
+        [creatorId, creatorId]
+      );
+
+      if (!rows || rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Creator profile not found.' });
+      }
+
+      const cp = rows[0];
+      const [subRows] = await pool.query(
+        `SELECT id, creator_id, title, type, category, downloads, submitted_at
+         FROM creator_submissions
+         WHERE creator_id = ? AND status = 'APPROVED'
+         ORDER BY downloads DESC, submitted_at DESC`,
+        [cp.user_id]
+      );
+
+      return res.status(200).json({
+        success: true,
+        creator: {
+          id: cp.id,
+          userId: cp.user_id,
+          displayName: cp.display_name,
+          bio: cp.bio,
+          tierLevel: cp.tier_level,
+          isVerified: Boolean(cp.is_verified),
+          followersCount: Number(cp.followers_count || 0),
+          createdAt: cp.created_at,
+          submissions: (subRows || []).map((s) => ({
+            id: s.id,
+            title: s.title,
+            type: s.type,
+            category: s.category,
+            downloads: Number(s.downloads || 0),
+            submittedAt: s.submitted_at,
+          })),
+        },
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: 'Failed to load creator profile.' });
+    }
+  }
 }
 

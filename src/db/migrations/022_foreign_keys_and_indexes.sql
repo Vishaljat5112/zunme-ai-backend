@@ -80,6 +80,8 @@ ALTER TABLE creator_payouts
 ALTER TABLE support_tickets
   ADD CONSTRAINT fk_support_tickets_user FOREIGN KEY IF NOT EXISTS (user_id) REFERENCES users(id) ON DELETE CASCADE;
 
+DELETE FROM support_messages WHERE ticket_id NOT IN (SELECT id FROM support_tickets);
+
 ALTER TABLE support_messages
   ADD CONSTRAINT fk_support_messages_ticket FOREIGN KEY IF NOT EXISTS (ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE;
 
