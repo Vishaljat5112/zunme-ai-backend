@@ -1,5 +1,11 @@
 -- Migration 007: Seed initial authentic records for new full-platform modules
 
+-- Seed valid parent demo/platform users for foreign key integrity
+INSERT IGNORE INTO users (id, name, email) VALUES
+('usr_creator', 'Alex Johnson', 'alex.creator@zunme.ai'),
+('usr_2', 'Sarah Connor', 'sarah.c@cyberdyne.org'),
+('usr_3', 'Marcus Vance', 'marcus@soloventure.io');
+
 -- Seed Platform Settings
 INSERT IGNORE INTO platform_settings (id, setting_key, setting_value, category, updated_by) VALUES
 ('set_1', 'platform_name', 'Zunme AI Enterprise', 'general', 'SUPER_ADMIN'),

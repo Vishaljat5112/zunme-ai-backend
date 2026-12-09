@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { PlatformSettingsService } from '../services/platformSettingsService.js';
 import { HealthController } from '../controllers/healthController.js';
 import { ModelController } from '../controllers/modelController.js';
 import { ConversationController } from '../controllers/conversationController.js';
@@ -61,6 +62,38 @@ apiRouter.get('/social/oauth/:platform/callback', SocialController.handleOAuthCa
 
 // Authenticated Routes
 apiRouter.use(authMiddleware);
+
+const MAINTENANCE_EXEMPT_PATHS = new Set([
+  '/health',
+  '/auth/login',
+  '/auth/persona-login',
+  '/auth/me',
+  '/auth/superadmin-check'
+]);
+
+async function maintenanceModeMiddleware(req, res, next) {
+  try {
+    const settings = await PlatformSettingsService.getSettings();
+    if (!settings.maintenance_mode) {
+      return next();
+    }
+    if (req.user && !req.user.isGuest && req.user.role === 'SUPER_ADMIN') {
+      return next();
+    }
+    if (MAINTENANCE_EXEMPT_PATHS.has(req.path) || req.path.startsWith('/admin/settings')) {
+      return next();
+    }
+    return res.status(503).json({
+      success: false,
+      code: 'PLATFORM_MAINTENANCE',
+      error: 'Platform is currently undergoing scheduled maintenance. Please try again later.'
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+apiRouter.use(maintenanceModeMiddleware);
 
 // Current User Session Profile & RBAC Verification
 apiRouter.get('/auth/me', AuthController.me);
@@ -154,6 +187,7 @@ apiRouter.post('/seo/crawl', requireAuth, SeoCrawlerController.crawlUrl);
 
 // ComfyUI & Stable Diffusion 1.5 Image Generation
 apiRouter.post('/images/generate', requireAuth, ImageController.generateImage);
+apiRouter.get('/images/status/:jobId', requireAuth, ImageController.getJobStatus);
 apiRouter.get('/images/file/:filename', requireAuth, ImageController.serveFile);
 
 // Self-Hosted Video Generation, Upload & Range Streaming (MP-03)

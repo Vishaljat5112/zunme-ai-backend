@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { getPool } from '../db/pool.js';
 import { AuthService } from '../services/authService.js';
 import { config } from '../config/index.js';
+import { PlatformSettingsService } from '../services/platformSettingsService.js';
 
 function getGuestSigningSecret() {
   return (process.env.JWT_SECRET || config.auth?.jwtSecret || '').trim();
@@ -116,6 +117,19 @@ export async function authMiddleware(req, res, next) {
           success: false,
           error: 'Your account has been suspended. Please contact an administrator.'
         });
+      }
+
+      const settings = await PlatformSettingsService.getSettings();
+      const timeoutMinutes = Number(settings.session_timeout_minutes) || 120;
+      if (timeoutMinutes > 0 && typeof decoded.iat === 'number') {
+        const iatMs = decoded.iat > 1e12 ? decoded.iat : decoded.iat * 1000;
+        if (Date.now() - iatMs > timeoutMinutes * 60 * 1000) {
+          return res.status(401).json({
+            success: false,
+            code: 'SESSION_TIMEOUT',
+            error: 'Session has expired due to platform timeout policy. Please sign in again.'
+          });
+        }
       }
 
       const role = AuthService.normalizeRole(userRow.role);

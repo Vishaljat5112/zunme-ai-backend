@@ -17,11 +17,15 @@ import { OrchestratorService } from '../ai/orchestrator/orchestratorService.js';
 import {
   getAiGatewayLimits,
   enforceAiRateLimit,
+  enforceHourlyCap,
+  applyStrictCitationGrounding,
   validateChatMessageInput,
   createTimeoutAbortScope,
   classifyAiGatewayError,
   AiGatewayGuardError
 } from '../services/ai/aiRequestGuard.js';
+import { PlatformSettingsService } from '../services/platformSettingsService.js';
+import { QuotaService, QuotaExceededError } from '../services/quotaService.js';
 
 /**
  * Dispatches AI generation.
@@ -93,10 +97,31 @@ export class MessageController {
     const { content, model, stream = false, attachmentIds = [], webSearch = false, history = [] } = req.body || {};
 
     const limits = getAiGatewayLimits();
+    let platformSettings;
     try {
       validateChatMessageInput(req.body, limits, { requireContent: true });
       enforceAiRateLimit(req, limits);
+      platformSettings = await PlatformSettingsService.getSettings();
+      enforceHourlyCap(req, {
+        bucketPrefix: 'chat-hourly',
+        maxPerHour: platformSettings.chat_hourly_cap,
+        code: 'CHAT_HOURLY_CAP_EXCEEDED',
+        label: 'chat requests'
+      });
+      if (req.user?.id && !req.user?.isGuest) {
+        await QuotaService.consumeQuota(req.user.id, 'chat', 1, { details: { endpoint: 'sendMessage', conversationId } });
+      }
     } catch (guardErr) {
+      if (guardErr instanceof QuotaExceededError) {
+        return res.status(429).json({
+          success: false,
+          error: guardErr.message,
+          code: guardErr.code,
+          limit: guardErr.limit,
+          used: guardErr.used,
+          remaining: guardErr.remaining
+        });
+      }
       const normalized = classifyAiGatewayError(guardErr);
       if (normalized.statusCode === 429 && normalized.retryAfterSeconds) {
         res.setHeader('Retry-After', String(normalized.retryAfterSeconds));
@@ -110,7 +135,7 @@ export class MessageController {
 
     const isGuest = Boolean(req.user?.isGuest);
     const pool = getPool();
-    const defaultModel = config.ai.ollamaDefaultModel || 'gemma3:4b';
+    const defaultModel = platformSettings.default_model || config.ai.ollamaDefaultModel || 'gemma3:4b';
     const effectiveModel = model || defaultModel;
     let scope = null;
 
@@ -264,6 +289,7 @@ export class MessageController {
       }
 
       // 5. Generate unique Job ID and setup server timeout + client-disconnect abort handler
+      contextMessages = applyStrictCitationGrounding(contextMessages, platformSettings.strict_citation_grounding);
       const jobId = `job_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       scope = createTimeoutAbortScope({ res, timeoutMs: limits.timeoutMs });
       const onDisconnect = () => {
@@ -469,11 +495,32 @@ export class MessageController {
     const { model, history = [] } = req.body || {};
     const limits = getAiGatewayLimits();
     let scope = null;
+    let platformSettings;
 
     try {
       validateChatMessageInput(req.body, limits, { requireContent: false });
       enforceAiRateLimit(req, limits);
+      platformSettings = await PlatformSettingsService.getSettings();
+      enforceHourlyCap(req, {
+        bucketPrefix: 'chat-hourly',
+        maxPerHour: platformSettings.chat_hourly_cap,
+        code: 'CHAT_HOURLY_CAP_EXCEEDED',
+        label: 'chat requests'
+      });
+      if (req.user?.id && !req.user?.isGuest) {
+        await QuotaService.consumeQuota(req.user.id, 'chat', 1, { details: { endpoint: 'sendMessage', conversationId } });
+      }
     } catch (guardErr) {
+      if (guardErr instanceof QuotaExceededError) {
+        return res.status(429).json({
+          success: false,
+          error: guardErr.message,
+          code: guardErr.code,
+          limit: guardErr.limit,
+          used: guardErr.used,
+          remaining: guardErr.remaining
+        });
+      }
       const normalized = classifyAiGatewayError(guardErr);
       if (normalized.statusCode === 429 && normalized.retryAfterSeconds) {
         res.setHeader('Retry-After', String(normalized.retryAfterSeconds));
@@ -535,6 +582,7 @@ export class MessageController {
         }
       }
 
+      contextMessages = applyStrictCitationGrounding(contextMessages, platformSettings.strict_citation_grounding);
       const jobId = `regen_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       scope = createTimeoutAbortScope({ res, timeoutMs: limits.timeoutMs });
 
@@ -542,7 +590,7 @@ export class MessageController {
         jobId,
         conversationId,
         userId: req.user.id,
-        model: model || 'grok-4.20-0309-non-reasoning',
+        model: model || platformSettings.default_model || 'grok-4.20-0309-non-reasoning',
         messages: contextMessages,
         attachments: [],
         userMemories,
