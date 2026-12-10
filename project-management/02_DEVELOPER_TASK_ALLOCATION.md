@@ -106,8 +106,7 @@
    Replace static `SAMPLE_DIFFS` with user diff input in `CodingDevStudioPage` and wire `/api/seo/projects` in `SEOWorkspacePage`.
 4. **`TASK-023` — Admin Support Thread History, Filters & Audit** *(MEDIUM | 1.5d | Dep: None)*  
    Fetch `GET /api/support/tickets/:id` in modal, add filter controls, and validate/audit status updates.
-5. **`TASK-033` — Wire AI Warehouse Collections, Mutations & Quota** *(MEDIUM | 2.0d | Dep: `TASK-002`)*  
-   Connect `AIWarehousePage` collections/edits/deletes to `/api/warehouse/*` and quota to `/api/usage/me`.
+5. **` 
 6. **`TASK-032` — Wire Custom Agents Knowledge Uploads to RAG** *(MEDIUM | 2.5d | Dep: None | Blocker: Qdrant/Ollama for live vector search)*  
    Index uploaded knowledge files via `KnowledgeController` and retrieve context in agent playground.
 7. **`TASK-041` — Persist B4B Booking, Business Support & CRM Sync** *(MEDIUM | 2.5d | Dep: None)*  
